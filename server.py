@@ -898,7 +898,12 @@ class MyHandler(HandlerBase):
                     }
                     .searchoptions legend { padding: 0; font-weight: bold; }
                     .searchoptions fieldset label { margin-right: 1.2rem; white-space: nowrap; }
-                    .searchoptions select { width: auto; padding: 0.1rem 2rem 0.1rem 0.5rem; }
+                    /* chota draws the arrow at the right of the content box, which with
+                       `width: auto` ends right after the text; put it in the right padding. */
+                    .searchoptions select {
+                      width: auto; padding: 0.1rem 2rem 0.1rem 0.5rem;
+                      background-origin: padding-box; background-position: right 0.7rem center;
+                    }
 
                     /* Notes next to a hit */
                     .note {
