@@ -4,7 +4,7 @@
 Speaks the same line-based JSON protocol as
 `loogle --json --interactive --json-requests`: prints `Loogle is ready.` on
 stdout, then for each newline-terminated JSON request
-(`{"query": ..., "exclude_theorems": ...}`) read from stdin, writes one JSON
+(`{"query": ..., "exclude_theorems": ..., "offset": ...}`) read from stdin, writes one JSON
 line to stdout.
 
 Pass to server.py with `--loogle-bin ./mock-loogle.py`. Any --json /
@@ -21,6 +21,10 @@ Special query strings (matched verbatim) trigger specific behaviours:
   sandbox          Kill self with SIGSYS so `Popen.poll()` returns -31
                    (the sandbox-escape path).
   error            Return {"error": "mock error message"}.
+  many <n>         Return <n> hits in total, paged like the real backend:
+                   at most MOCK_PAGE_SIZE (default 200) per request,
+                   starting at the request's `offset`, with the backend's
+                   header lines.
   <anything else>  Return a sample result with one hit. Its header echoes
                    the query and the `exclude_theorems` flag, so tests can
                    check that the server forwards both.
@@ -34,6 +38,8 @@ Env vars:
                            invocation to fail without affecting the
                            first one — useful for exercising the
                            "restart itself failed" branch.
+  MOCK_PAGE_SIZE=<n>       Page size for `many <n>`, standing in for the
+                           backend's --max-results.
   MOCK_HANG_BEFORE_GREETING=1
                            Block forever before printing the greeting,
                            so the test can exercise the startup-timeout
@@ -46,7 +52,7 @@ import signal
 import time
 
 
-def handle(query, exclude_theorems):
+def handle(query, exclude_theorems, offset=0):
     if query == "crash":
         sys.exit(1)
     if query == "sandbox":
@@ -54,6 +60,25 @@ def handle(query, exclude_theorems):
         sys.exit(1)  # in case the signal is queued
     if query == "error":
         return {"error": "mock error message"}
+    if query.startswith("many "):
+        n = int(query[len("many "):])
+        size = int(os.environ.get("MOCK_PAGE_SIZE", "200"))
+        page = range(offset, min(n, offset + size))
+        header = f"Found {n} declarations mentioning Mock (offset={offset}).\n"
+        if offset == 0:
+            if n > size:
+                header += f"Of these, only the first {size} are shown.\n"
+        elif offset < n:
+            header += f"Of these, {offset + 1} to {page[-1] + 1} are shown.\n"
+        else:
+            header += f"Of these, none are shown (offset {offset}).\n"
+        return {
+            "header": header,
+            "count": n,
+            "hits": [{"name": f"Mock.hit{i}", "module": "Mock.Example",
+                      "type": "Nat"} for i in page],
+            "heartbeats": 1,
+        }
     if query.startswith("block "):
         path = query[len("block "):]
         # open() on a FIFO blocks until a writer attaches; the subsequent
@@ -90,7 +115,8 @@ def main():
 
     for line in sys.stdin:
         request = json.loads(line)
-        result = handle(request["query"], request.get("exclude_theorems", False))
+        result = handle(request["query"], request.get("exclude_theorems", False),
+                        request.get("offset", 0))
         sys.stdout.write(json.dumps(result) + "\n")
         sys.stdout.flush()
 

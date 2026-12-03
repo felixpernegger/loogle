@@ -274,6 +274,46 @@ class SingleWorkerTests(unittest.TestCase):
         self.assertIn('name="exclude_theorems" value="on" checked>', body)
         self.assertIn("(exclude_theorems=True)", body)
 
+    def test_offset_is_forwarded(self):
+        status, _, body = http_get(self.server, "/json?q=many%20450&offset=400")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertEqual(data["count"], 450)
+        self.assertEqual([h["name"] for h in data["hits"]],
+                         [f"Mock.hit{i}" for i in range(400, 450)])
+        # A malformed offset falls back to the first page.
+        status, _, body = http_get(self.server, "/json?q=many%20450&offset=x")
+        self.assertIn("(offset=0)", json.loads(body)["header"])
+
+    def test_html_show_more_button(self):
+        # Fewer hits than one page: no button.
+        status, _, body = http_get(self.server, "/?q=many%20150")
+        self.assertEqual(status, 200)
+        self.assertNotIn('id="showmore"', body)
+        # More: the button links to the next page and names the remaining hits.
+        status, _, body = http_get(self.server, "/?q=many%20450&exclude_theorems=on")
+        self.assertEqual(status, 200)
+        self.assertIn('id="showmore"', body)
+        self.assertIn('data-offset="200"', body)
+        self.assertIn("&amp;exclude_theorems=on&amp;offset=200", body)
+        self.assertIn("Show 200 more", body)
+        self.assertIn("(200 of 450 shown)", body)
+        # The backend's "which hits are shown" line goes in its own span,
+        # which the "Show more" script keeps up to date.
+        self.assertIn('<span id="shownote">Of these, only the first 200 are shown.</span>',
+                      body)
+        # The page at offset 200 offers the last 50.
+        status, _, body = http_get(self.server, "/?q=many%20450&offset=200")
+        self.assertIn("Mock.hit200<", body)
+        self.assertNotIn("Mock.hit0<", body)
+        self.assertIn('data-offset="400"', body)
+        self.assertIn('data-first="200"', body)
+        self.assertIn("Show 50 more", body)
+        self.assertIn('<span id="shownote">Of these, 201 to 400 are shown.</span>', body)
+        # The last page has no button.
+        status, _, body = http_get(self.server, "/?q=many%20450&offset=400")
+        self.assertNotIn('id="showmore"', body)
+
     def test_backend_error_surfaces_in_200(self):
         status, _, body = http_get(self.server, "/json?q=error")
         self.assertEqual(status, 200)
@@ -329,6 +369,32 @@ class SingleWorkerTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 # Two-worker scenario
 # ---------------------------------------------------------------------------
+
+class PageSizeTests(unittest.TestCase):
+    """A backend with a non-default --max-results (MOCK_PAGE_SIZE)."""
+    server: Server
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = Server(workers=1, env_overrides={"MOCK_PAGE_SIZE": "50"})
+        cls.server.start()
+        cls.server.wait_listening()
+        cls.server.wait_workers_ready(1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def test_show_more_uses_backend_page_size(self):
+        status, _, body = http_get(self.server, "/?q=many%20120")
+        self.assertEqual(status, 200)
+        self.assertIn("Show 50 more", body)
+        self.assertIn('data-offset="50"', body)
+        status, _, body = http_get(self.server, "/?q=many%20120&offset=100")
+        self.assertNotIn('id="showmore"', body)
+        status, _, body = http_get(self.server, "/?q=many%20120&offset=50")
+        self.assertIn("Show 20 more", body)
+
 
 class TwoWorkerTests(unittest.TestCase):
     server: Server

@@ -224,13 +224,15 @@ class Loogle():
     def is_alive(self):
         return self.loogle.poll() is None
 
-    def do_query(self, query, exclude_theorems):
+    def do_query(self, query, exclude_theorems, offset=0):
         # One JSON object per line; json.dumps escapes any newlines. Options are
         # only sent when set, so that the worker's own defaults (e.g. a
         # forwarded `--exclude-theorems`) still apply otherwise.
         request = {"query": query}
         if exclude_theorems:
             request["exclude_theorems"] = True
+        if offset:
+            request["offset"] = offset
         request = json.dumps(request)
         try:
             self.loogle.stdin.write(bytes(request, "utf8"));
@@ -268,14 +270,17 @@ class Loogle():
                 "removing worker from pool.",
                 "_backend_error": True}
 
-    def query(self, query, exclude_theorems=False):
+    def query(self, query, exclude_theorems=False, offset=0):
         m_queries.inc()
         flags = " (excluding theorems)" if exclude_theorems else ""
+        if offset:
+            flags += f" (offset {offset})"
         print(f"Query: {json.dumps(query)}{flags}", flush=True)
-        output = self.do_query(query, exclude_theorems)
+        output = self.do_query(query, exclude_theorems, offset)
         if "error" in output and not output.pop("_backend_error", False):
             m_errors_loogle.inc()
-        if "count" in output:
+        # Later pages repeat the count of the first one; observe it only once.
+        if "count" in output and not offset:
             m_results.observe(output["count"])
         if "heartbeats" in output:
             m_heartbeats.observe(output["heartbeats"])
@@ -325,11 +330,15 @@ def _return_or_drop_worker(worker):
         sys.stderr.write(
             "Worker is dead after attempted restart; removing from pool.\n")
 
+DOCS_URL = "https://leanprover-community.github.io/mathlib4_docs/"
+
 # link formatting
-def locallink(query, exclude_theorems=False):
+def locallink(query, exclude_theorems=False, offset=0):
     link = f"?q={urllib.parse.quote(query)}"
     if exclude_theorems:
         link += "&exclude_theorems=on"
+    if offset:
+        link += f"&offset={offset}"
     return link
 
 def querylink(query):
@@ -338,7 +347,7 @@ def querylink(query):
 def doclink(hit):
     name = hit["name"]
     modpath = hit["module"].replace(".","/")
-    return f"https://leanprover-community.github.io/mathlib4_docs/{urllib.parse.quote(modpath)}.html#{urllib.parse.quote(name)}"
+    return f"{DOCS_URL}{urllib.parse.quote(modpath)}.html#{urllib.parse.quote(name)}"
 
 def zulHit(hit):
     return f"[{hit['name']}]({doclink(hit)})"
@@ -545,11 +554,18 @@ class MyHandler(HandlerBase):
             url_query = url.query
             params = urllib.parse.parse_qs(url_query)
             exclude_theorems = params.get("exclude_theorems", [""])[0] in ("on", "1", "true")
+            try:
+                offset = max(0, int(params.get("offset", ["0"])[0]))
+            except ValueError:
+                offset = 0
             if "q" in params and len(params["q"]) == 1:
                 if "meta-externalagent" in user_agent:
                         m_client.labels("meta-agent").inc()
                 elif want_json:
-                    if "lean4/" in self.headers.get("x-loogle-client", ""):
+                    if self.headers.get("x-loogle-client", "") == "loogle-web":
+                        # "Show more" on the web page
+                        m_client.labels("web").inc()
+                    elif "lean4/" in self.headers.get("x-loogle-client", ""):
                         m_client.labels("vscode-lean4").inc()
                     elif "LeanSearchClient" in user_agent:
                         m_client.labels("LeanSearchClient").inc()
@@ -578,7 +594,7 @@ class MyHandler(HandlerBase):
                         overloaded = True
                     else:
                         try:
-                            result = worker.query(query, exclude_theorems)
+                            result = worker.query(query, exclude_theorems, offset)
                         finally:
                             _return_or_drop_worker(worker)
 
@@ -704,12 +720,21 @@ class MyHandler(HandlerBase):
                 self.wfile.write(b"""
                     <h2>Result</h2>
                 """)
+                # The backend ends the header with a line saying which hits it
+                # returned ("only the first N", "X to Y", "none"). It goes in
+                # its own span so that "Show more" can keep it up to date.
+                header_lines = result['header'].rstrip("\n").split("\n")
+                shown_note = ""
+                if re.match(r"Of these, (only the first \d+|\d+ to \d+|none) are shown",
+                            header_lines[-1]):
+                    shown_note = header_lines.pop()
                 self.wfile.write(bytes(f"""
-                    <p>{html.escape(result['header'])}</p>
+                    <p>{html.escape(chr(10).join(header_lines))}
+                    <span id="shownote">{html.escape(shown_note)}</span></p>
                 """, "utf-8"))
             if "hits" in result:
                 self.wfile.write(bytes(f"""
-                    <ul>
+                    <ul id="hits">
                 """, "utf-8"))
                 for hit in result["hits"]:
                     name = hit["name"]
@@ -721,6 +746,24 @@ class MyHandler(HandlerBase):
                 self.wfile.write(b"""
                     </ul>
                 """)
+                shown = offset + len(result["hits"])
+                count = result.get("count", 0)
+                if result["hits"] and count > shown:
+                    # Without JS this is a link to the next page; the script
+                    # below instead appends the next page in place.
+                    # The page was full (else count == shown), so its size is
+                    # the backend's page size (--max-results).
+                    more = min(len(result["hits"]), count - shown)
+                    self.wfile.write(bytes(f"""
+                        <p><a class="button" id="showmore"
+                              href="{html.escape(locallink(query, exclude_theorems, shown))}"
+                              data-query="{html.escape(query)}"
+                              data-exclude="{"on" if exclude_theorems else ""}"
+                              data-first="{offset}" data-offset="{shown}" data-count="{count}"
+                              data-docs="{html.escape(DOCS_URL)}"
+                           >Show {more} more</a>
+                           <small id="showmore-status">({shown} of {count} shown)</small></p>
+                    """, "utf-8"))
             if "suggestions" in result:
                 self.wfile.write(b'<h2>Did you maybe mean</h2><ul>')
                 for sugg in result["suggestions"]:
@@ -774,12 +817,85 @@ class MyHandler(HandlerBase):
                     hiddenInput.value = queryInput.innerText;
                 })
 
-                // Implement the copy buttons
-                document.querySelectorAll('span.copy').forEach(element => {
-                    element.addEventListener('click', () => {
-                        navigator.clipboard.writeText(element.getAttribute('data-text'));
-                    });
+                // Implement the copy buttons (delegated, so appended hits work too)
+                document.addEventListener('click', event => {
+                    const el = event.target.closest('span.copy');
+                    if (el) navigator.clipboard.writeText(el.getAttribute('data-text'));
                 });
+
+                // "Show more": fetch the next page from /json and append it
+                const showMore = document.getElementById('showmore');
+                if (showMore) {
+                    const status = document.getElementById('showmore-status');
+                    const shownNote = document.getElementById('shownote');
+                    const first = parseInt(showMore.dataset.first);
+                    const hitList = document.getElementById('hits');
+                    const docs = showMore.dataset.docs;
+                    const count = parseInt(showMore.dataset.count);
+                    // Like Python's urllib.parse.quote (as used by doclink)
+                    const quote = s => encodeURIComponent(s)
+                        .replace(/[!'()*]/g, c => '%' + c.charCodeAt(0).toString(16).toUpperCase())
+                        .replace(/%2F/g, '/');
+                    const renderHit = hit => {
+                        const li = document.createElement('li');
+                        const a = document.createElement('a');
+                        a.href = docs + quote((hit.module || '').replaceAll('.', '/')) +
+                            '.html#' + quote(hit.name);
+                        a.textContent = hit.name;
+                        const small = document.createElement('small');
+                        const copy = document.createElement('span');
+                        copy.className = 'copy';
+                        copy.title = 'Copy to clipboard';
+                        copy.dataset.text = hit.name;
+                        copy.textContent = '\\u{1F4CB}';
+                        small.append(copy, ' ' + (hit.module || ''));
+                        const tt = document.createElement('tt');
+                        tt.textContent = hit.type;
+                        li.append(a, ' ', small, document.createElement('br'), tt);
+                        return li;
+                    };
+                    let loading = false;
+                    showMore.addEventListener('click', async event => {
+                        // Let modified clicks (new tab/window) follow the link
+                        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        if (loading) return;
+                        loading = true;
+                        const label = showMore.textContent;
+                        showMore.textContent = 'Loading\\u2026';
+                        try {
+                            const offset = parseInt(showMore.dataset.offset);
+                            let url = 'json?q=' + encodeURIComponent(showMore.dataset.query) +
+                                '&offset=' + offset;
+                            if (showMore.dataset.exclude) url += '&exclude_theorems=on';
+                            const resp = await fetch(url, { headers: { 'X-Loogle-Client': 'loogle-web' } });
+                            const data = await resp.json();
+                            if (data.error) throw new Error(data.error);
+                            const hits = data.hits || [];
+                            hitList.append(...hits.map(renderHit));
+                            const shown = offset + hits.length;
+                            status.textContent = `(${shown} of ${count} shown)`;
+                            if (shownNote && shownNote.textContent) {
+                                shownNote.textContent =
+                                    first > 0 ? `Of these, ${first + 1} to ${shown} are shown.`
+                                    : shown < count ? `Of these, only the first ${shown} are shown.`
+                                    : '';
+                            }
+                            if (hits.length === 0 || shown >= count) {
+                                showMore.remove();
+                                return;
+                            }
+                            showMore.dataset.offset = shown;
+                            showMore.href = showMore.href.replace(/offset=\\d+/, 'offset=' + shown);
+                            showMore.textContent = `Show ${Math.min(hits.length, count - shown)} more`;
+                        } catch (e) {
+                            showMore.textContent = label;
+                            status.textContent = `(failed to load more: ${e.message})`;
+                        } finally {
+                            loading = false;
+                        }
+                    });
+                }
                 </script>
                 </body>
                 </html>

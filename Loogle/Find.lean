@@ -412,8 +412,11 @@ def isProof (ci : ConstantInfo) : MetaM Bool := do
 programmatic use (e.g. the loogle CLI). Filters are passed in as
 already-parsed terms; the turnstile cases are detected by their syntax kind.
 
-If `excludeTheorems` is set, theorems in the sense of `isProof` are dropped from the result. -/
-def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheorems := false) :
+If `excludeTheorems` is set, theorems in the sense of `isProof` are dropped from the result.
+The returned hits are those at positions `offset` to `offset + maxShown - 1` of the sorted
+result (used for paging); `Result.count` is the total number of hits. -/
+def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheorems := false)
+    (offset := 0) :
     TermElabM (Except Failure Result) := do
   profileitM Exception "#find" (← getOptions) do
     let mut message := MessageData.nil
@@ -533,10 +536,16 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
     -- Sort by modindex and then by theorem size.
     let hits5 ← sortByModule' (·.name) (exprSize ·.type) hits4
 
-    -- Apply maxShown limit
-    unless (hits5.size ≤ maxShown) do
-      message := message ++ m!"Of these, only the first {maxShown} are shown.\n"
-    let hits6 := hits5.extract 0 maxShown
+    -- Apply offset and maxShown limit
+    if offset == 0 then
+      unless (hits5.size ≤ maxShown) do
+        message := message ++ m!"Of these, only the first {maxShown} are shown.\n"
+    else if offset < hits5.size then
+      message := message ++
+        m!"Of these, {offset + 1} to {min hits5.size (offset + maxShown)} are shown.\n"
+    else
+      message := message ++ m!"Of these, none are shown (offset {offset}).\n"
+    let hits6 := hits5.extract offset (offset + maxShown)
 
     -- Resolve ModIndex to module name
     let hits7 := hits6.map fun (ci, mi) =>
@@ -547,7 +556,8 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
     -- suggest search just by names. When excluding theorems, only do so if that search
     -- has a hit that is not a theorem.
     let mut suggestions := #[]
-    if !needles.isEmpty && !indexHits.isEmpty && hits7.isEmpty then
+    -- Check `hits4`, not the current page: a page past the end is empty even if there are hits.
+    if !needles.isEmpty && !indexHits.isEmpty && hits4.isEmpty then
       let namesOnlyHasHits ← if excludeTheorems then
           indexHits.toArray.anyM fun n => do
             let some ci := env.find? n | return false

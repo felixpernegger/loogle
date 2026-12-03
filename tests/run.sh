@@ -248,6 +248,37 @@ run_scenario "lake-env --interactive --json-requests" "$JSONREQ_EXPECTED" \
     '{\"query\": \"myUniqueValue\"}' \
   | lake env '$LOOGLE_BIN' --index-mode none --module MyMod --exclude-theorems --interactive --json-requests"
 
+# Paging with `offset` (the web UI's "Show more"), here with pages of one hit.
+# A malformed offset is rejected; one past the end gives an empty page.
+PAGING_EXPECTED='Loogle is ready.
+Found 2 declarations mentioning myUniqueValue.
+Of these, only the first 1 are shown.
+
+myUniqueValue (from MyMod)
+Found 2 declarations mentioning myUniqueValue.
+Of these, 2 to 2 are shown.
+
+myUniqueValue_eq (from MyMod)
+Found 2 declarations mentioning myUniqueValue.
+Of these, none are shown (offset 2).
+
+Invalid request: field "offset" must be a natural number'
+run_scenario "lake-env --json-requests paging" "$PAGING_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && printf '%s\\n' \
+    '{\"query\": \"myUniqueValue\"}' \
+    '{\"query\": \"myUniqueValue\", \"offset\": 1}' \
+    '{\"query\": \"myUniqueValue\", \"offset\": 2}' \
+    '{\"query\": \"myUniqueValue\", \"offset\": -1}' \
+  | lake env '$LOOGLE_BIN' --index-mode none --module MyMod --max-results 1 --interactive --json-requests"
+
+# A page past the end is empty, but must not suggest a names-only search:
+# the query did have hits.
+PAGE_SUGG_EXPECTED='2 [] None'
+run_scenario "lake-env paging past the end has no suggestion" "$PAGE_SUGG_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && echo '{\"query\": \"myUniqueValue\", \"offset\": 5}' \
+    | lake env '$LOOGLE_BIN' --index-mode none --module MyMod --json --interactive --json-requests \
+    | tail -n 1 | python3 -c 'import json, sys; d = json.load(sys.stdin); print(d[\"count\"], d[\"hits\"], d.get(\"suggestions\"))'"
+
 # ---------------------------------------------------------------------------
 # Index lifecycle scenarios — all in the lake-env project for simplicity.
 # ---------------------------------------------------------------------------

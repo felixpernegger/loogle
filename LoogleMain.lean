@@ -99,8 +99,10 @@ OPTIONS:
   --max-results n       limit the number of returned hits (default: 200)
   --exclude-theorems    omit theorems and lemmas from the results
   --json-requests       with --interactive: read each query as a JSON object
-                        {\"query\": \"...\", \"exclude_theorems\": true},
-                        where all fields but \"query\" are optional
+                        {\"query\": \"...\", \"exclude_theorems\": true,
+                         \"offset\": 200},
+                        where all fields but \"query\" are optional; \"offset\"
+                        skips that many hits (for paging)
 " ++
 if compileTimeSearchPath.isEmpty then "" else "
 Default search path

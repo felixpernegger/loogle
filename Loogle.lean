@@ -41,6 +41,8 @@ structure QueryOptions where
   maxResults : Nat := 200
   /-- Omit theorems (and lemmas) from the result. -/
   excludeTheorems : Bool := false
+  /-- Number of (sorted) hits to skip, for paging. -/
+  offset : Nat := 0
 
 def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : CoreM Result :=
   withCurrHeartbeats do
@@ -53,7 +55,8 @@ def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : Core
             (Syntax.SepArray.mk (sep := ", ") s.getArgs).getElems.map (⟨·⟩)
           MetaM.run' do
             match ← TermElabM.run' $ Loogle.Find.find index filters
-                (maxShown := qopts.maxResults) (excludeTheorems := qopts.excludeTheorems) with
+                (maxShown := qopts.maxResults) (excludeTheorems := qopts.excludeTheorems)
+                (offset := qopts.offset) with
             | .ok result => do
               let suggs ← result.suggestions.mapM Loogle.Find.renderFilters
               pure $ (.ok result, suggs)
@@ -137,7 +140,12 @@ def parseJsonRequest (qopts : QueryOptions) (line : String) :
     | .ok (.bool b) => pure b
     | .ok _ => throw "field \"exclude_theorems\" must be a boolean"
     | .error _ => pure qopts.excludeTheorems
-  return ({ qopts with excludeTheorems }, query)
+  let offset ← match json.getObjVal? "offset" with
+    | .ok j => match j.getNat? with
+      | .ok n => pure n
+      | .error _ => throw "field \"offset\" must be a natural number"
+    | .error _ => pure qopts.offset
+  return ({ qopts with excludeTheorems, offset }, query)
 
 /-- Answer queries read from stdin, one per line, until an empty line or EOF. Every other input
 line, malformed requests included, produces exactly one answer (a single line in `--json`
