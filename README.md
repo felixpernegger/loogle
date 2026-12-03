@@ -67,15 +67,43 @@ CLI Usage
                             extension); pass this if that location is read-only.
       --max-results n       limit the number of returned hits (default: 200)
       --exclude-theorems    omit theorems and lemmas from the results
+      --exclude-kinds k,..  omit these kinds of declarations: theorem, instance,
+                            class, type, definition
+      --exclude-libraries l,..
+                            omit declarations from these libraries: core (Init,
+                            Std), lean (Lean, Lake), batteries, mathlib, other
+      --include-deprecated  include deprecated declarations
+      --include-private     include private declarations
       --json-requests       with --interactive: read each query as a JSON object
-                            {"query": "...", "exclude_theorems": true}, where
-                            all fields but "query" are optional
+                            {"query": "...", "exclude_theorems": true,
+                             "exclude_kinds": ["instance"],
+                             "exclude_libraries": ["lean"],
+                             "include_deprecated": true,
+                             "include_private": true,
+                             "max_results": 50, "offset": 200},
+                            where all fields but "query" are optional and
+                            override the options above; "offset" skips that
+                            many hits (for paging)
 
-"Theorems" are all declarations whose type is a proposition. That covers
-everything declared with `theorem` or `lemma`, but also `Prop`-valued instances,
-axioms and structure fields, constructors of inductive propositions, and `def`s
-of proposition type. In Lean, `#find` honours
-`set_option find.excludeTheorems true`.
+Every declaration has exactly one kind, the first of these that applies:
+
+* a *theorem* is a declaration whose type is a proposition. That covers
+  everything declared with `theorem` or `lemma`, but also `Prop`-valued
+  instances, axioms and structure fields, constructors of inductive
+  propositions, and `def`s of proposition type;
+* an *instance* (that carries data);
+* a *class*, or a constructor of one;
+* a *type*: an inductive type or structure, or a constructor of one;
+* a *definition*: everything else, e.g. `def`s, `abbrev`s and structure fields.
+
+Deprecated declarations are left out unless `--include-deprecated` is given.
+Private declarations are left out unless `--include-private` is given; only
+those written by people are found, not auto-generated ones, and they are
+listed under the name they were declared with.
+
+In Lean, `#find` honours the corresponding options `find.excludeTheorems`,
+`find.excludeKinds`, `find.excludeLibraries` (comma-separated lists as strings),
+`find.includeDeprecated` and `find.includePrivate`.
 
 Web service
 -----------
@@ -98,8 +126,22 @@ The wrapper accepts `--host`, `--port`, `--loogle-bin`, and `--project-dir`,
 and forwards any arguments after `--` to the loogle binary.
 
 At the path `/json?q=…` (instead of `/?q=…`), the result is returned in JSON
-format. Add `&exclude_theorems=on` to omit theorems and lemmas from the
-results. No stability of the format is guaranteed at this point.
+format. No stability of the format is guaranteed at this point. Both paths
+take the search settings of the web page's "Advanced settings" as URL
+parameters:
+
+* `&exclude_theorems=on` omits theorems and lemmas;
+* `&exclude_kinds=instance,class` omits these kinds of declarations
+  (`theorem`, `instance`, `class`, `type`, `definition`);
+* `&exclude_libraries=lean,mathlib` omits declarations from these libraries
+  (`core` for `Init` and `Std`, `lean` for `Lean` and `Lake`, `batteries`,
+  `mathlib`, `other`);
+* `&include_deprecated=on` and `&include_private=on` include deprecated and
+  private declarations;
+* `&per_page=50` sets the number of hits per page (at most 500).
+
+In the JSON result, private and deprecated hits carry `"private": true` and
+`"deprecated": true`.
 
 Zulip bot
 ---------

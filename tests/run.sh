@@ -18,13 +18,11 @@ fi
 failures=0
 TMP_IDX=$(mktemp -d)/loogle.idx
 
-# Build the test sub-project (MyMod.olean) if not already built.
+# Build the test sub-project (MyMod.olean), or bring it up to date.
 ensure_built () {
   local proj="$1"
-  if [ ! -f "$proj/.lake/build/lib/lean/MyMod.olean" ]; then
-    echo "Building $proj..."
-    ( cd "$proj" && lake build >/dev/null )
-  fi
+  echo "Building $proj..."
+  ( cd "$proj" && lake build >/dev/null )
 }
 
 cleanup () {
@@ -247,6 +245,28 @@ run_scenario "lake-env --exclude-theorems keeps useful suggestion" "$SUGG_EXCL_E
   bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --json --exclude-theorems 'myUniqueValue, \"zzz\"' \
     | python3 -c 'import json, sys; print(json.load(sys.stdin).get(\"suggestions\"))'"
 
+# Search settings. Deprecated and private declarations are left out unless asked for
+# (`MyMod` has a private `myUniquePrivate`); other libraries can be left out.
+PRIV_EXPECTED='Found 3 declarations mentioning myUniqueValue.
+
+myUniqueValue (from MyMod)
+myUniquePrivate (from MyMod) [private]
+myUniqueValue_eq (from MyMod)'
+run_scenario "lake-env --include-private" "$PRIV_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --include-private 'myUniqueValue'"
+# A private declaration is listed under the name it was declared with.
+PRIV_JSON_EXPECTED="[('myUniquePrivate', True)]"
+run_scenario "lake-env --include-private (json)" "$PRIV_JSON_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --json --include-private '\"myUniquePrivate\"' \
+    | python3 -c 'import json, sys; print([(h[\"name\"], h.get(\"private\")) for h in json.load(sys.stdin)[\"hits\"]])'"
+LIBS_EXPECTED='Found 2 declarations mentioning myUniqueValue.
+Of these, 0 are not from other libraries.'
+run_scenario "lake-env --exclude-libraries" "$LIBS_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --exclude-libraries other 'myUniqueValue'"
+run_scenario_fail "lake-env --exclude-kinds with an unknown kind" \
+  "invalid argument for --exclude-kinds; expected a comma-separated list of theorem, instance, class, type, definition" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --exclude-kinds lemma 'myUniqueValue'"
+
 # --json-requests: per-query options in interactive mode (as used by
 # server.py). Each request line, malformed ones included, gets exactly one
 # answer; an omitted `exclude_theorems` falls back to the CLI default.
@@ -271,6 +291,34 @@ run_scenario "lake-env --interactive --json-requests" "$JSONREQ_EXPECTED" \
     '{\"exclude_theorems\": true}' \
     '{\"query\": \"myUniqueValue\"}' \
   | lake env '$LOOGLE_BIN' --index-mode none --module MyMod --exclude-theorems --interactive --json-requests"
+
+# The search settings of --json-requests. `exclude_theorems` adds to (or removes from)
+# `exclude_kinds`; unknown kinds and libraries are rejected.
+SETTINGS_EXPECTED='Loogle is ready.
+Found 2 declarations mentioning myUniqueValue.
+Of these, one is not a definition.
+
+myUniqueValue_eq (from MyMod)
+Found 2 declarations mentioning myUniqueValue.
+Of these, 0 are not theorems or definitions.
+
+Found 3 declarations mentioning myUniqueValue.
+Of these, 3 are not from Batteries or Mathlib.
+Of these, only the first 1 are shown.
+
+myUniqueValue (from MyMod)
+Invalid request: unknown kind "lemma" in field "exclude_kinds"
+Invalid request: unknown library "std" in field "exclude_libraries"
+Invalid request: field "include_private" must be a boolean'
+run_scenario "lake-env --json-requests settings" "$SETTINGS_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && printf '%s\\n' \
+    '{\"query\": \"myUniqueValue\", \"exclude_kinds\": [\"definition\"]}' \
+    '{\"query\": \"myUniqueValue\", \"exclude_kinds\": [\"definition\"], \"exclude_theorems\": true}' \
+    '{\"query\": \"myUniqueValue\", \"exclude_libraries\": [\"mathlib\", \"batteries\"], \"include_private\": true, \"max_results\": 1}' \
+    '{\"query\": \"myUniqueValue\", \"exclude_kinds\": [\"lemma\"]}' \
+    '{\"query\": \"myUniqueValue\", \"exclude_libraries\": [\"std\"]}' \
+    '{\"query\": \"myUniqueValue\", \"include_private\": \"yes\"}' \
+  | lake env '$LOOGLE_BIN' --index-mode none --module MyMod --interactive --json-requests"
 
 # Paging with `offset` (the web UI's "Show more"), here with pages of one hit.
 # A malformed offset is rejected; one past the end gives an empty page.
@@ -329,6 +377,11 @@ run_scenario_split "read-index on fresh index" \
   "$EXPECTED" "" \
   bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode read --module MyMod 'myUniqueValue'"
 
+# The index file has the private declarations too.
+run_scenario_split "read-index finds private declarations" \
+  "$PRIV_EXPECTED" "" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode read --module MyMod --include-private 'myUniqueValue'"
+
 # --index-file override puts the file at a custom path.
 rm -f "$TMP_IDX"
 run_scenario_split "use-index with --index-file override" \
@@ -377,16 +430,32 @@ chmod u+w "$TESTS_DIR/lake-env/.lake/build/lib/lean"
 # A module without a Lake trace file (here: `Init`, which ships with the
 # toolchain). The default `use` mode should warn and fall back to an
 # in-memory build; `read` mode should fail with a clear error.
+# The deprecated `Nat.ctor_eq_zero` is only shown with --include-deprecated.
 INIT_EXPECTED='Found 5 declarations mentioning Nat.zero.
+Of these, 4 are not deprecated.
 
 Nat.zero (from Init.Prelude)
-Nat.ctor_eq_zero (from Init.Data.Nat.Basic)
 Nat.zero_eq (from Init.Data.Nat.Basic)
 Nat.recCompiled (from Init.Data.Nat.Basic)
 Nat.rec_eq_recCompiled (from Init.Data.Nat.Basic)'
 run_scenario_split "no-trace module under default (use) mode" \
   "$INIT_EXPECTED" "no Lake trace file for Init" \
   "$LOOGLE_BIN" --module Init 'Nat.zero'
+INIT_DEPR_EXPECTED='Found 5 declarations mentioning Nat.zero.
+
+Nat.zero (from Init.Prelude)
+Nat.ctor_eq_zero (from Init.Data.Nat.Basic) [deprecated]
+Nat.zero_eq (from Init.Data.Nat.Basic)
+Nat.recCompiled (from Init.Data.Nat.Basic)
+Nat.rec_eq_recCompiled (from Init.Data.Nat.Basic)'
+run_scenario_split "--include-deprecated" \
+  "$INIT_DEPR_EXPECTED" "no Lake trace file for Init" \
+  "$LOOGLE_BIN" --module Init --include-deprecated 'Nat.zero'
+INIT_CORE_EXPECTED='Found 5 declarations mentioning Nat.zero.
+Of these, 0 are not from Init/Std.'
+run_scenario_split "--exclude-libraries core" \
+  "$INIT_CORE_EXPECTED" "no Lake trace file for Init" \
+  "$LOOGLE_BIN" --module Init --exclude-libraries core 'Nat.zero'
 run_scenario_fail "no-trace module under --index-mode read" \
   "no Lake trace file for Init" \
   "$LOOGLE_BIN" --module Init --index-mode read 'Nat.zero'

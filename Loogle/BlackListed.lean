@@ -23,6 +23,10 @@ This follows the same logic as doc-gen4's `isBlackListed`
   `injEq`, `sizeOf_spec`, `ctorIdx`).
 - Declarations with internal names, auxiliary recursors, no-confusion lemmas,
   matchers, and recursors are hidden.
+
+Unlike doc-gen4, private declarations are judged by their user-facing name, so those
+written by people are not blacklisted (auto-generated ones, such as `foo._proof_1` of a
+private `foo`, still are). Loogle indexes them and hides them at query time unless asked for.
 -/
 def isBlackListed {m} [Monad m] [MonadEnv m] [MonadLiftT BaseIO m]
     (declName : Name) : m Bool := do
@@ -30,10 +34,12 @@ def isBlackListed {m} [Monad m] [MonadEnv m] [MonadLiftT BaseIO m]
   match ← findDeclarationRanges? declName with
   | some _ =>
     let env ← getEnv
-    pure (declName.isInternal)
+    -- `_private.Mod.0.foo` is itself an internal name.
+    let userName := privateToUserName declName
+    pure (userName.isInternal)
     <||> (pure <| isAuxRecursor env declName)
     <||> (pure <| isNoConfusion env declName)
-    <||> (pure <| declName.isInternalDetail)
+    <||> (pure <| userName.isInternalDetail)
     <||> isRec declName
     <||> isMatcher declName
   | none => return true

@@ -510,3 +510,138 @@ Of these, 2 have a name containing "eq".
 -/
 #guard_msgs in
 #find my_true, "eq"
+
+-- Search settings: kinds of declarations. Every declaration has exactly one kind.
+
+class MyClassKindQW where
+  valKindQW : Nat
+instance myInstKindQW : MyClassKindQW := ⟨0⟩
+structure MyStructKindQW where
+  fieldKindQW : Nat
+def myDefKindQW : Nat := 0
+theorem myThmKindQW : myDefKindQW = 0 := rfl
+
+/--
+info: Found 9 declarations whose name contains "KindQW".
+• MyClassKindQW
+• MyStructKindQW
+• myDefKindQW
+• myInstKindQW
+• MyClassKindQW.mk
+• MyClassKindQW.valKindQW
+• MyStructKindQW.fieldKindQW
+• MyStructKindQW.mk
+• myThmKindQW
+-/
+#guard_msgs in
+#find "KindQW"
+
+/--
+info: Found 9 declarations whose name contains "KindQW".
+Of these, 4 are not types or definitions.
+• MyClassKindQW
+• myInstKindQW
+• MyClassKindQW.mk
+• myThmKindQW
+-/
+#guard_msgs in
+set_option find.excludeKinds "definition,type" in
+#find "KindQW"
+
+/--
+info: Found 9 declarations whose name contains "KindQW".
+Of these, 6 are not theorems or classes.
+• MyStructKindQW
+• myDefKindQW
+• myInstKindQW
+• MyClassKindQW.valKindQW
+• MyStructKindQW.fieldKindQW
+• MyStructKindQW.mk
+-/
+#guard_msgs in
+set_option find.excludeKinds "class, theorem" in
+set_option find.excludeTheorems true in
+#find "KindQW"
+
+/-- error: invalid value of option `find.excludeKinds`: unknown kind "lemma" -/
+#guard_msgs in
+set_option find.excludeKinds "lemma" in
+#find "KindQW"
+
+-- Search settings: libraries. Declarations of the current file are never left out.
+
+/--
+info: Found 9 declarations whose name contains "KindQW".
+Of these, 9 are not from Init/Std or other libraries.
+• MyClassKindQW
+• MyStructKindQW
+• myDefKindQW
+• myInstKindQW
+• MyClassKindQW.mk
+• MyClassKindQW.valKindQW
+• MyStructKindQW.fieldKindQW
+• MyStructKindQW.mk
+• myThmKindQW
+-/
+#guard_msgs in
+set_option find.excludeLibraries "other,core" in
+#find "KindQW"
+
+/-- error: invalid value of option `find.excludeLibraries`: unknown library "std" -/
+#guard_msgs in
+set_option find.excludeLibraries "std" in
+#find "KindQW"
+
+-- Search settings: deprecated declarations are left out unless asked for.
+
+def newNameDepQW : Nat := 0
+@[deprecated newNameDepQW (since := "2025-01-01")] def oldNameDepQW : Nat := 0
+
+/--
+info: Found 2 declarations whose name contains "DepQW".
+Of these, one is not deprecated.
+• newNameDepQW
+-/
+#guard_msgs in
+#find "DepQW"
+
+/--
+info: Found 2 declarations whose name contains "DepQW".
+• newNameDepQW
+• oldNameDepQW
+-/
+#guard_msgs in
+set_option find.includeDeprecated true in
+#find "DepQW"
+
+-- Search settings: private declarations are left out unless asked for (silently, as before
+-- they were indexed), and are found by the name they were declared with.
+
+private def myPrivDefPrQW : Nat := 0
+private theorem myPrivThmPrQW : myPrivDefPrQW = 0 := rfl
+def myPubPrQW : Nat := 0
+
+/--
+info: Found one declaration whose name contains "PrQW".
+• myPubPrQW
+-/
+#guard_msgs in
+#find "PrQW"
+
+/--
+info: Found 3 declarations whose name contains "PrQW".
+• myPubPrQW
+• myPrivDefPrQW
+• myPrivThmPrQW
+-/
+#guard_msgs in
+set_option find.includePrivate true in
+#find "PrQW"
+
+/--
+info: Found one declaration whose name contains "myPrivDefPrQW".
+• myPrivDefPrQW
+-/
+#guard_msgs in
+set_option find.includePrivate true in
+#find "myPrivDefPrQW"

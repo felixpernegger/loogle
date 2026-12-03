@@ -274,6 +274,72 @@ class SingleWorkerTests(unittest.TestCase):
         self.assertIn('name="exclude_theorems" value="on" checked>', body)
         self.assertIn("(exclude_theorems=True)", body)
 
+    def mock_settings(self, path):
+        """The search settings the mock received, as echoed in its header."""
+        status, _, body = http_get(self.server, path)
+        self.assertEqual(status, 200)
+        header = json.loads(body)["header"]
+        return json.loads(re.search(r"\(settings=(.*)\)$", header).group(1))
+
+    def test_settings_are_forwarded(self):
+        self.assertEqual(self.mock_settings("/json?q=hello"), {})
+        # Ids are put in the canonical order; unknown ones are ignored.
+        self.assertEqual(
+            self.mock_settings(
+                "/json?q=hello&exclude_kinds=type,instance,lemma&exclude_theorems=on"
+                "&exclude_libraries=mathlib,lean&include_deprecated=on"
+                "&include_private=on&per_page=50"),
+            {"exclude_kinds": ["theorem", "instance", "type"],
+             "exclude_libraries": ["lean", "mathlib"],
+             "include_deprecated": True, "include_private": True,
+             "max_results": 50})
+        # The default page size is not sent; a large one is capped.
+        self.assertEqual(self.mock_settings("/json?q=hello&per_page=200"), {})
+        self.assertEqual(self.mock_settings("/json?q=hello&per_page=100000"),
+                         {"max_results": 500})
+        self.assertEqual(self.mock_settings("/json?q=hello&per_page=x"), {})
+
+    def test_nothing_selected_is_not_searched(self):
+        status, _, body = http_get(
+            self.server, "/json?q=crash&exclude_kinds=theorem,instance,class,type,definition")
+        self.assertEqual(status, 200)
+        self.assertIn("No kinds of declarations are selected", json.loads(body)["error"])
+        status, _, body = http_get(
+            self.server, "/?q=crash&exclude_libraries=core,lean,batteries,mathlib,other")
+        self.assertEqual(status, 200)
+        self.assertIn("No libraries are selected", body)
+
+    def test_html_settings_panel(self):
+        # Closed while only "Exclude theorems" is set; the "Theorems" box mirrors it.
+        status, _, body = http_get(self.server, "/?q=hello&exclude_theorems=on")
+        self.assertEqual(status, 200)
+        self.assertIn('<details id="settings">', body)
+        self.assertIn('data-kind="theorem">', body)
+        self.assertIn('data-kind="instance" checked>', body)
+        self.assertIn('<option value="200" selected>', body)
+        # Open as soon as another setting differs from the default.
+        status, _, body = http_get(
+            self.server, "/?q=hello&exclude_libraries=lean&exclude_kinds=class&per_page=50")
+        self.assertIn('<details id="settings" open>', body)
+        self.assertIn('data-library="lean">', body)
+        self.assertIn('data-library="mathlib" checked>', body)
+        self.assertIn('name="exclude_kinds" value="class"', body)
+        self.assertIn('name="exclude_libraries" value="lean"', body)
+        self.assertIn('<option value="50" selected>', body)
+        status, _, body = http_get(self.server, "/?q=hello&include_private=on")
+        self.assertIn('<details id="settings" open>', body)
+        self.assertIn('name="include_private" value="on" checked>', body)
+
+    def test_html_private_and_deprecated_hits(self):
+        status, _, body = http_get(self.server, "/?q=flags")
+        self.assertEqual(status, 200)
+        self.assertIn('<span class="note">private</span>', body)
+        self.assertIn('<s>Mock.deprecatedHit</s></a> <span class="note">deprecated</span>', body)
+        # The docs do not list private declarations, so link to the module.
+        self.assertIn('href="https://leanprover-community.github.io/mathlib4_docs/'
+                      'Mock/Example.html">Mock.privateHit</a>', body)
+        self.assertIn('Mock/Example.html#Mock.deprecatedHit"', body)
+
     def test_opensearch_descriptor(self):
         import xml.etree.ElementTree as ET
         ns = {"os": "http://a9.com/-/spec/opensearch/1.1/"}
@@ -350,6 +416,17 @@ class SingleWorkerTests(unittest.TestCase):
         # The last page has no button.
         status, _, body = http_get(self.server, "/?q=many%20450&offset=400")
         self.assertNotIn('id="showmore"', body)
+
+    def test_html_show_more_keeps_settings(self):
+        status, _, body = http_get(
+            self.server, "/?q=many%20450&exclude_libraries=lean&include_private=on&per_page=100")
+        self.assertEqual(status, 200)
+        self.assertIn("Show 100 more", body)
+        self.assertIn('data-offset="100"', body)
+        self.assertIn('data-settings="&amp;exclude_libraries=lean&amp;include_private=on'
+                      '&amp;per_page=100"', body)
+        self.assertIn("&amp;exclude_libraries=lean&amp;include_private=on&amp;per_page=100"
+                      "&amp;offset=100", body)
 
     def test_backend_error_surfaces_in_200(self):
         status, _, body = http_get(self.server, "/json?q=error")

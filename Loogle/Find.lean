@@ -177,6 +177,9 @@ that name anywhere, which is the primary index that we use.
 
 Additionaly, for queries that involve _only_ lemma name fragments, we maintain a suffix trie
 of lemma names.
+
+Private declarations written by people are indexed as well (see `Loogle.isBlackListed`); `find`
+drops them unless they are asked for. The suffix trie stores them under their user-facing name.
 -/
 
 /-- For all names `n` mentioned in the type of the constant `c`, add a mapping from
@@ -192,10 +195,11 @@ def addDecl (name : Lean.Name) (c : ConstantInfo) (m : NameRel) : MetaM NameRel 
 def SuffixTrie := Loogle.Trie (Array Name)
 deriving Nonempty
 
-/-- Insert a `Name` into a `SuffixTrie` -/
+/-- Insert a `Name` into a `SuffixTrie`, keyed by its user-facing name (so that a private
+declaration is found by the name it was declared with). -/
 def SuffixTrie.insert (t : SuffixTrie) (n : Lean.Name) : SuffixTrie := Id.run $ do
   let mut t := t
-  let s := n.toString.toLower
+  let s := (privateToUserName n).toString.toLower
   for i in List.range s.length do -- do not consider the empty suffix
     let suf := (s.drop i).copy
     t := t.upsert suf fun ns? => ns? |>.getD #[] |>.push n
@@ -251,8 +255,9 @@ def Index.mkFromCache (init : NameRel × SuffixTrie) : IO Index := do
   pure ⟨c1, c2⟩
 
 /-- On-disk format for a cached `Index`: the Lake `depHash` of the root module
-the index was built against, paired with the imported per-module data. The
-depHash is checked on load so that a stale index is detected and rejected. -/
+the index was built against (together with the index format version, see `indexKey`
+in `Loogle.lean`), paired with the imported per-module data. It is checked on load so
+that a stale index is detected and rejected. -/
 abbrev PickledIndex : Type := String × NameRel × SuffixTrie
 
 -- The turnstile term syntax (`⊢ T` / `|- T`) lives in `Loogle.Parsers`
@@ -330,7 +335,9 @@ def resolveUnqualifiedName (index : Index) (n : Name) : MetaM (Array Name) := do
   let s := "." ++ n.toString
   let (t₁, t₂) ← index.trieCache.get
   let names := t₁.findSuffix s ++ t₂.findSuffix s
-  let names := names.filter ((← getEnv).contains ·)
+  -- A private name cannot be written in a query, so it is no use as a suggestion.
+  let env ← getEnv
+  let names := names.filter fun n => env.contains n && !isPrivateName n
   sortByModule id (fun _ => 0) names
 
 /-- If any filter contains an unknown identifier at source position `needle`,
@@ -408,17 +415,166 @@ def isProof (ci : ConstantInfo) : MetaM Bool := do
   if ci.isTheorem then return true
   isProp ci.type
 
+/-- Joins `["a", "b", "c"]` to `"a, b or c"`. -/
+def orList (xs : List String) : String :=
+  match xs.reverse with
+  | [] => ""
+  | [x] => x
+  | x :: rest => ", ".intercalate rest.reverse ++ " or " ++ x
+
+/-- The kinds of declarations that search results can be restricted to. -/
+inductive DeclKind where
+  /-- Theorems in the broad sense of `isProof`. -/
+  | «theorem»
+  /-- Instances that are not theorems, i.e. carry data. -/
+  | «instance»
+  /-- Type classes and their constructors. -/
+  | «class»
+  /-- Inductive types and structures (other than classes) and their constructors. -/
+  | type
+  /-- Everything else: `def`s, `abbrev`s, `opaque`s, structure fields carrying data, … -/
+  | definition
+  deriving BEq, Inhabited, Repr
+
+namespace DeclKind
+
+/-- All kinds, in the order they are listed to the user. -/
+def all : Array DeclKind := #[.«theorem», .«instance», .«class», .type, .definition]
+
+/-- The name of the kind in the query protocol and in options. -/
+def id : DeclKind → String
+  | .«theorem» => "theorem"
+  | .«instance» => "instance"
+  | .«class» => "class"
+  | .type => "type"
+  | .definition => "definition"
+
+/-- Parses the result of `DeclKind.id`. -/
+def ofId? (s : String) : Option DeclKind := all.find? (·.id == s)
+
+/-- The kind with an indefinite article, e.g. "a theorem". -/
+def withArticle (k : DeclKind) : String :=
+  (if k == .«instance» then "an " else "a ") ++ k.id
+
+/-- The kind in plural, e.g. "theorems". -/
+def plural : DeclKind → String
+  | .«class» => "classes"
+  | k => k.id ++ "s"
+
+end DeclKind
+
+/-- The kind of a declaration. Every declaration has exactly one kind, given by the first of
+these that applies: it is a theorem (in the sense of `isProof`), an instance, a class (or a
+constructor of one), an inductive type (or a constructor of one), or else a definition. -/
+def declKind (ci : ConstantInfo) : MetaM DeclKind := do
+  if ← isProof ci then return .«theorem»
+  let env ← getEnv
+  if isInstanceCore env ci.name then return .«instance»
+  match ci with
+  | .inductInfo _ => return if isClass env ci.name then .«class» else .type
+  | .ctorInfo c => return if isClass env c.induct then .«class» else .type
+  | _ => return .definition
+
+/-- Groups of libraries that search results can be restricted to, by the first component of the
+name of the module that defines a declaration. -/
+inductive Library where
+  /-- `Init` and `Std`. -/
+  | core
+  /-- `Lean` and `Lake`, i.e. Lean's own implementation. -/
+  | lean
+  /-- `Batteries` -/
+  | batteries
+  /-- `Mathlib` -/
+  | mathlib
+  /-- Every other library. -/
+  | other
+  deriving BEq, Inhabited, Repr
+
+namespace Library
+
+/-- All library groups, in the order they are listed to the user. -/
+def all : Array Library := #[.core, .lean, .batteries, .mathlib, .other]
+
+/-- The name of the library group in the query protocol and in options. -/
+def id : Library → String
+  | .core => "core"
+  | .lean => "lean"
+  | .batteries => "batteries"
+  | .mathlib => "mathlib"
+  | .other => "other"
+
+/-- Parses the result of `Library.id`. -/
+def ofId? (s : String) : Option Library := all.find? (·.id == s)
+
+/-- How the library group is described to the user. -/
+def description : Library → String
+  | .core => "Init/Std"
+  | .lean => "Lean/Lake"
+  | .batteries => "Batteries"
+  | .mathlib => "Mathlib"
+  | .other => "other libraries"
+
+/-- The library group of a module. -/
+def ofModule (mod : Name) : Library :=
+  match mod.getRoot with
+  | `Init | `Std => .core
+  | `Lean | `Lake => .lean
+  | `Batteries => .batteries
+  | `Mathlib => .mathlib
+  | _ => .other
+
+end Library
+
+/-- Settings that restrict which declarations `find` returns. -/
+structure SearchSettings where
+  /-- Kinds of declarations to leave out. -/
+  excludedKinds : Array DeclKind := #[]
+  /-- Libraries whose declarations are left out. Declarations of the current file are kept. -/
+  excludedLibraries : Array Library := #[]
+  /-- Include declarations marked `@[deprecated]`. -/
+  includeDeprecated : Bool := false
+  /-- Include private declarations (only those written by people are indexed). -/
+  includePrivate : Bool := false
+  deriving Inhabited, Repr
+
+/-- Parses a comma-separated list of ids, such as `"theorem,instance"`, with `ofId?`. -/
+def parseIdList {α} (what : String) (ofId? : String → Option α) (s : String) :
+    Except String (Array α) := do
+  let mut result := #[]
+  for part in s.splitOn "," do
+    let part := part.trimAscii.copy
+    if part.isEmpty then continue
+    let some x := ofId? part | throw s!"unknown {what} \"{part}\""
+    result := result.push x
+  return result
+
 /-- The core of the `#find` engine with parsing/printing factored out, for
 programmatic use (e.g. the loogle CLI). Filters are passed in as
 already-parsed terms; the turnstile cases are detected by their syntax kind.
 
-If `excludeTheorems` is set, theorems in the sense of `isProof` are dropped from the result.
+The `settings` restrict the result to some kinds of declarations and libraries, and say whether
+deprecated and private declarations are included. Private declarations that are not asked for
+are left out silently, as if they were not in the index; the other settings each add a line
+to the header.
 The returned hits are those at positions `offset` to `offset + maxShown - 1` of the sorted
 result (used for paging); `Result.count` is the total number of hits. -/
-def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheorems := false)
-    (offset := 0) :
+def find (index : Index) (filters : Array Term) (maxShown := 200)
+    (settings : SearchSettings := {}) (offset := 0) :
     TermElabM (Except Failure Result) := do
   profileitM Exception "#find" (← getOptions) do
+    let env ← getEnv
+    let keepName (n : Name) : Bool := settings.includePrivate || !isPrivateName n
+    let keepLibrary (n : Name) : Bool :=
+      match env.getModuleIdxFor? n with
+      | none => true -- defined in the current file
+      | some mi =>
+        let lib := Library.ofModule env.header.moduleNames[mi.toNat]!
+        !settings.excludedLibraries.contains lib
+    let keepConst (ci : ConstantInfo) : MetaM Bool := do
+      unless settings.includeDeprecated || !Linter.isDeprecated env ci.name do return false
+      unless keepLibrary ci.name do return false
+      if settings.excludedKinds.isEmpty then return true
+      return !settings.excludedKinds.contains (← declKind ci)
     let mut message := MessageData.nil
     let mut idents := #[]
     let mut namePats := #[]
@@ -469,7 +625,7 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
             #[]⟩
         -- No constants in patterns, use trie
         let (t₁, t₂) ← index.trieCache.get
-        let hitArrays := namePats.map (fun s => (s, t₁.find s ++ t₂.find s))
+        let hitArrays := namePats.map fun s => (s, (t₁.find s ++ t₂.find s).filter keepName)
         -- If we have more than one name fragment pattern, use the one that returns the smallest
         -- array of names
         let hitArrays := hitArrays.qsort fun (_, a₁) (_, a₂) => a₁.size > a₂.size
@@ -485,6 +641,7 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
         let (m₁, m₂) ← index.nameRelCache.get
         let hits := Loogle.TreeSet.intersects <| needles.toArray.map <| fun needle =>
           (Loogle.TreeSet.union (m₁.find needle) (m₂.find needle)).insert needle
+        let hits := hits.filter keepName
 
         let needlesList := .andList (needles.toList.map .ofConstName)
         if hits.size == 1 then
@@ -496,7 +653,7 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
     -- Filter by name patterns
     let lowerPats := remainingNamePats.map String.toLower
     let hits2 := indexHits.toArray.filter fun n =>
-      let lowerName := n.toString.toLower
+      let lowerName := (privateToUserName n).toString.toLower
       lowerPats.all fun pat => (lowerName.find? pat).isSome
     unless (remainingNamePats.isEmpty) do
       let nameList := .andList <| namePats.toList.map fun s => m!"\"{s}\""
@@ -506,19 +663,32 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
         message := message ++ m!"Of these, {hits2.size} have a name containing {nameList}.\n"
 
     -- Obtain ConstantInfos
-    let env ← getEnv
     let hits3 := hits2.filterMap env.find?
 
-    -- Filter out theorems, if requested. Done before pattern matching, which is expensive.
-    let candidates ← if excludeTheorems then do
-        let nonProofs ← hits3.filterM fun ci => return !(← isProof ci)
-        if nonProofs.size == 1 then
-          message := message ++ m!"Of these, one is not a theorem.\n"
-        else
-          message := message ++ m!"Of these, {nonProofs.size} are not theorems.\n"
-        pure nonProofs
+    -- Apply the search settings. Done before pattern matching, which is expensive.
+    let mut candidates := hits3
+    unless settings.excludedKinds.isEmpty do
+      let excluded := DeclKind.all.filter settings.excludedKinds.contains
+      candidates ← candidates.filterM fun ci => return !excluded.contains (← declKind ci)
+      if candidates.size == 1 then
+        message := message ++
+          m!"Of these, one is not {orList (excluded.toList.map (·.withArticle))}.\n"
       else
-        pure hits3
+        message := message ++
+          m!"Of these, {candidates.size} are not {orList (excluded.toList.map (·.plural))}.\n"
+    unless settings.excludedLibraries.isEmpty do
+      let excluded := Library.all.filter settings.excludedLibraries.contains
+      candidates := candidates.filter (keepLibrary ·.name)
+      let these := if candidates.size == 1 then "one is" else s!"{candidates.size} are"
+      message := message ++
+        m!"Of these, {these} not from {orList (excluded.toList.map (·.description))}.\n"
+    unless settings.includeDeprecated do
+      -- Deprecated declarations are left out by default, so only mention it if there were any.
+      let before := candidates.size
+      candidates := candidates.filter (!Linter.isDeprecated env ·.name)
+      if candidates.size < before then
+        let these := if candidates.size == 1 then "one is" else s!"{candidates.size} are"
+        message := message ++ m!"Of these, {these} not deprecated.\n"
 
     -- Filter by term patterns
     let pats ← liftM <| terms.mapM fun (isConclusionPattern, t) =>
@@ -553,17 +723,13 @@ def find (index : Index) (filters : Array Term) (maxShown := 200) (excludeTheore
       (ci, modName)
 
     -- If searching by names had hits, but searching by patterns does not,
-    -- suggest search just by names. When excluding theorems, only do so if that search
-    -- has a hit that is not a theorem.
+    -- suggest search just by names, if that search has a hit that the settings keep.
     let mut suggestions := #[]
     -- Check `hits4`, not the current page: a page past the end is empty even if there are hits.
     if !needles.isEmpty && !indexHits.isEmpty && hits4.isEmpty then
-      let namesOnlyHasHits ← if excludeTheorems then
-          indexHits.toArray.anyM fun n => do
-            let some ci := env.find? n | return false
-            return !(← isProof ci)
-        else
-          pure true
+      let namesOnlyHasHits ← indexHits.toArray.anyM fun n => do
+        let some ci := env.find? n | return false
+        keepConst ci
       if namesOnlyHasHits then
         let sugg : Array Term := needles.toArray.map fun n => ⟨Lean.mkIdent n⟩
         suggestions := suggestions.push sugg

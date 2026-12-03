@@ -37,11 +37,53 @@ register_option find.excludeTheorems : Bool := {
   descr    := "omit theorems from the results of #find"
 }
 
+/-- Option to make `#find` omit some kinds of declarations from its results. -/
+register_option find.excludeKinds : String := {
+  defValue := ""
+  descr    := "kinds of declarations to omit from the results of #find, comma-separated: \
+    theorem, instance, class, type, definition"
+}
+
+/-- Option to make `#find` omit declarations of some libraries from its results. -/
+register_option find.excludeLibraries : String := {
+  defValue := ""
+  descr    := "libraries whose declarations are omitted from the results of #find, \
+    comma-separated: core (Init, Std), lean (Lean, Lake), batteries, mathlib, other"
+}
+
+/-- Option to make `#find` include deprecated declarations in its results. -/
+register_option find.includeDeprecated : Bool := {
+  defValue := false
+  descr    := "include deprecated declarations in the results of #find"
+}
+
+/-- Option to make `#find` include private declarations in its results. -/
+register_option find.includePrivate : Bool := {
+  defValue := false
+  descr    := "include private declarations in the results of #find"
+}
+
+/-- The search settings given by the `find.*` options. -/
+private def getSearchSettings : TermElabM SearchSettings := do
+  let opts ← Lean.MonadOptions.getOptions
+  let ofExcept {α} (option : Name) : Except String α → TermElabM α
+    | .ok x => pure x
+    | .error e => throwError m!"invalid value of option `{option}`: {e}"
+  let mut excludedKinds ← ofExcept find.excludeKinds.name <| parseIdList "kind" DeclKind.ofId?
+    (opts.get find.excludeKinds.name find.excludeKinds.defValue)
+  if opts.get find.excludeTheorems.name find.excludeTheorems.defValue then
+    excludedKinds := excludedKinds.push .«theorem»
+  let excludedLibraries ← ofExcept find.excludeLibraries.name <| parseIdList "library" Library.ofId?
+    (opts.get find.excludeLibraries.name find.excludeLibraries.defValue)
+  return {
+    excludedKinds, excludedLibraries
+    includeDeprecated := opts.get find.includeDeprecated.name find.includeDeprecated.defValue
+    includePrivate := opts.get find.includePrivate.name find.includePrivate.defValue
+  }
+
 private def elabFind (ref : Lean.Syntax) (filters : Array (Lean.TSyntax `term)) :
     TermElabM Unit := do
-  let excludeTheorems := (← Lean.MonadOptions.getOptions).get
-      find.excludeTheorems.name find.excludeTheorems.defValue
-  match ← find (← cachedIndex.get) filters (excludeTheorems := excludeTheorems) with
+  match ← find (← cachedIndex.get) filters (settings := ← getSearchSettings) with
   | .error ⟨refErr, warn, suggestions⟩ => do
     Lean.logErrorAt refErr warn
     unless suggestions.isEmpty do
@@ -130,6 +172,19 @@ To only find definitions, structures etc., but not theorems and lemmas, use
 ```lean
 set_option find.excludeTheorems true
 ```
+
+More generally, `find.excludeKinds` omits the given kinds of declarations (`theorem`,
+`instance`, `class`, `type`, `definition`), and `find.excludeLibraries` the declarations of
+the given libraries (`core` for `Init` and `Std`, `lean` for `Lean` and `Lake`, `batteries`,
+`mathlib`, `other`), each as a comma-separated list:
+```lean
+set_option find.excludeKinds "theorem,instance"
+set_option find.excludeLibraries "lean"
+```
+
+Deprecated and private declarations are omitted unless `find.includeDeprecated` or
+`find.includePrivate` is set. Only private declarations written by people are found, not
+auto-generated ones.
 -/
 elab(name := findSyntax) s:"#find " args:term,* : command =>
   liftTermElabM <| elabFind s args.getElems

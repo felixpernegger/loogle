@@ -65,7 +65,24 @@ def lakeLongOption : (opt : String) → CliM PUnit
     let arg ← takeArg "--max-results"
     let some n := arg.toNat? | throw <| Lake.CliError.invalidOptArg "--max-results" arg
     modifyThe LoogleOptions ({· with maxResults := n})
-| "--exclude-theorems" => modifyThe LoogleOptions ({· with excludeTheorems := true})
+| "--exclude-theorems" => modifyThe LoogleOptions fun opts =>
+    { opts with settings.excludedKinds := opts.settings.excludedKinds.push .«theorem» }
+| "--exclude-kinds" => do
+    let arg ← takeArg "--exclude-kinds"
+    let .ok kinds := Find.parseIdList "kind" Find.DeclKind.ofId? arg
+      | throw <| Lake.CliError.invalidOptArg "--exclude-kinds" <|
+          "a comma-separated list of " ++ ", ".intercalate (Find.DeclKind.all.map (·.id)).toList
+    modifyThe LoogleOptions fun opts =>
+      { opts with settings.excludedKinds := opts.settings.excludedKinds ++ kinds }
+| "--exclude-libraries" => do
+    let arg ← takeArg "--exclude-libraries"
+    let .ok libs := Find.parseIdList "library" Find.Library.ofId? arg
+      | throw <| Lake.CliError.invalidOptArg "--exclude-libraries" <|
+          "a comma-separated list of " ++ ", ".intercalate (Find.Library.all.map (·.id)).toList
+    modifyThe LoogleOptions fun opts =>
+      { opts with settings.excludedLibraries := opts.settings.excludedLibraries ++ libs }
+| "--include-deprecated" => modifyThe LoogleOptions ({· with settings.includeDeprecated := true})
+| "--include-private" => modifyThe LoogleOptions ({· with settings.includePrivate := true})
 | "--json-requests" => modifyThe LoogleOptions ({· with jsonRequests := true})
 | opt         => throw <| Lake.CliError.unknownLongOption opt
 
@@ -98,11 +115,23 @@ OPTIONS:
                         extension); pass this if that location is read-only.
   --max-results n       limit the number of returned hits (default: 200)
   --exclude-theorems    omit theorems and lemmas from the results
+  --exclude-kinds k,..  omit these kinds of declarations: theorem, instance,
+                        class, type, definition
+  --exclude-libraries l,..
+                        omit declarations from these libraries: core (Init,
+                        Std), lean (Lean, Lake), batteries, mathlib, other
+  --include-deprecated  include deprecated declarations
+  --include-private     include private declarations
   --json-requests       with --interactive: read each query as a JSON object
                         {\"query\": \"...\", \"exclude_theorems\": true,
-                         \"offset\": 200},
-                        where all fields but \"query\" are optional; \"offset\"
-                        skips that many hits (for paging)
+                         \"exclude_kinds\": [\"instance\"],
+                         \"exclude_libraries\": [\"lean\"],
+                         \"include_deprecated\": true,
+                         \"include_private\": true,
+                         \"max_results\": 50, \"offset\": 200},
+                        where all fields but \"query\" are optional and
+                        override the options above; \"offset\" skips that
+                        many hits (for paging)
 " ++
 if compileTimeSearchPath.isEmpty then "" else "
 Default search path

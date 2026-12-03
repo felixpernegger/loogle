@@ -39,8 +39,8 @@ def Printer := Result → CoreM Unit
 structure QueryOptions where
   /-- Maximal number of hits to return. -/
   maxResults : Nat := 200
-  /-- Omit theorems (and lemmas) from the result. -/
-  excludeTheorems : Bool := false
+  /-- Which declarations to search (kinds, libraries, deprecated, private). -/
+  settings : Find.SearchSettings := {}
   /-- Number of (sorted) hits to skip, for paging. -/
   offset : Nat := 0
 
@@ -85,7 +85,7 @@ def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : Core
             (Syntax.SepArray.mk (sep := ", ") s.getArgs).getElems.map (⟨·⟩)
           MetaM.run' do
             match ← TermElabM.run' $ Loogle.Find.find index filters
-                (maxShown := qopts.maxResults) (excludeTheorems := qopts.excludeTheorems)
+                (maxShown := qopts.maxResults) (settings := qopts.settings)
                 (offset := qopts.offset) with
             | .ok result => do
               let suggs ← result.suggestions.mapM Loogle.Find.renderFilters
@@ -103,6 +103,15 @@ def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : Core
     let heartbeats := ((← IO.getNumHeartbeats) - (← getInitHeartbeats )) / 1000
     return (r, suggs, heartbeats)
 
+/-- The name a hit is shown under: a private declaration is shown under the name it was
+declared with, since its full name (`_private.Mod.0.foo`) cannot be written in Lean. -/
+def displayName (name : Name) : Name := privateToUserName name
+
+/-- Notes about a hit that are shown next to it: whether it is private or deprecated. -/
+def hitNotes (env : Environment) (name : Name) : List String :=
+  (if isPrivateName name then ["private"] else []) ++
+  (if Linter.isDeprecated env name then ["deprecated"] else [])
+
 def printPlain : Printer
   | (.error err, suggs, _) => do
     IO.println err
@@ -111,9 +120,14 @@ def printPlain : Printer
     suggs.forM (fun s => IO.println ("* " ++ s))
   | (.ok result, _) => do
     IO.println (← result.header.toString)
-    result.hits.forM fun (ci, mod) => match mod with
-      | none => IO.println s!"{ci.name}" -- unlikely to happen in CLI usage
-      | some mod => IO.println s!"{ci.name} (from {mod})"
+    let env ← getEnv
+    result.hits.forM fun (ci, mod) => do
+      let notes := match hitNotes env ci.name with
+        | [] => ""
+        | notes => s!" [{", ".intercalate notes}]"
+      match mod with
+      | none => IO.println s!"{displayName ci.name}{notes}" -- unlikely to happen in CLI usage
+      | some mod => IO.println s!"{displayName ci.name} (from {mod}){notes}"
 
 open PrettyPrinter in
 /-- Like PrettyPrinter.ppSignature, but omits the id -/
@@ -145,12 +159,14 @@ def toJson : Result → CoreM Json -- only in IO for MessageData.toString
             | some s => .str s
             | none => .null
           let mod := match mod with | none => .null | some name => .str name.toString
-          return .mkObj [
-            ("name", .str ci.name.toString),
+          -- The flags are only present when set.
+          let flags := (hitNotes (← getEnv) ci.name).map fun note => (note, Json.bool true)
+          return .mkObj <| [
+            ("name", .str (displayName ci.name).toString),
             ("type", .str ty),
             ("module", mod ),
             ("doc", ds )
-          ]
+          ] ++ flags
         )
       ] ++
       (if suggs.isEmpty then [] else [
@@ -167,22 +183,52 @@ def single (index : Find.Index) (qopts : QueryOptions) (print : Printer) (query 
   print r
 
 /-- Parse a request line of the `--json-requests` protocol: a JSON object with a mandatory
-`query` string and optional per-query settings, which override the defaults in `qopts`. -/
+`query` string and optional per-query settings, which override the defaults in `qopts`:
+`exclude_kinds` and `exclude_libraries` (lists of `Find.DeclKind.id`s and `Find.Library.id`s),
+`exclude_theorems` (adds or removes `"theorem"` from the excluded kinds), `include_deprecated`,
+`include_private`, `max_results` and `offset`. -/
 def parseJsonRequest (qopts : QueryOptions) (line : String) :
     Except String (QueryOptions × String) := do
   let json ← Json.parse line
   let .ok (.str query) := json.getObjVal? "query"
     | throw "expected a JSON object with a string field \"query\""
-  let excludeTheorems ← match json.getObjVal? "exclude_theorems" with
+  let bool (field : String) (default : Bool) : Except String Bool :=
+    match json.getObjVal? field with
     | .ok (.bool b) => pure b
-    | .ok _ => throw "field \"exclude_theorems\" must be a boolean"
-    | .error _ => pure qopts.excludeTheorems
-  let offset ← match json.getObjVal? "offset" with
+    | .ok _ => throw s!"field \"{field}\" must be a boolean"
+    | .error _ => pure default
+  let nat (field : String) (default : Nat) : Except String Nat :=
+    match json.getObjVal? field with
     | .ok j => match j.getNat? with
       | .ok n => pure n
-      | .error _ => throw "field \"offset\" must be a natural number"
-    | .error _ => pure qopts.offset
-  return ({ qopts with excludeTheorems, offset }, query)
+      | .error _ => throw s!"field \"{field}\" must be a natural number"
+    | .error _ => pure default
+  let ids {α} (field what : String) (ofId? : String → Option α) (default : Array α) :
+      Except String (Array α) :=
+    match json.getObjVal? field with
+    | .ok (.arr xs) => xs.mapM fun
+      | .str s => match ofId? s with
+        | some x => pure x
+        | none => throw s!"unknown {what} \"{s}\" in field \"{field}\""
+      | _ => throw s!"field \"{field}\" must be a list of strings"
+    | .ok _ => throw s!"field \"{field}\" must be a list of strings"
+    | .error _ => pure default
+  let s := qopts.settings
+  let mut excludedKinds ← ids "exclude_kinds" "kind" Find.DeclKind.ofId? s.excludedKinds
+  match json.getObjVal? "exclude_theorems" with
+  | .error _ => pure ()
+  | .ok _ =>
+    excludedKinds := excludedKinds.filter (· != .«theorem»)
+    if ← bool "exclude_theorems" false then excludedKinds := excludedKinds.push .«theorem»
+  let excludedLibraries ←
+    ids "exclude_libraries" "library" Find.Library.ofId? s.excludedLibraries
+  let includeDeprecated ← bool "include_deprecated" s.includeDeprecated
+  let includePrivate ← bool "include_private" s.includePrivate
+  let settings : Find.SearchSettings :=
+    { excludedKinds, excludedLibraries, includeDeprecated, includePrivate }
+  let maxResults ← nat "max_results" qopts.maxResults
+  let offset ← nat "offset" qopts.offset
+  return ({ qopts with settings, maxResults, offset }, query)
 
 /-- Answer queries read from stdin, one per line, until an empty line or EOF. Every other input
 line, malformed requests included, produces exactly one answer (a single line in `--json`
@@ -229,14 +275,23 @@ structure LoogleOptions where
   derived from the root module's `.olean` (swap `.olean` for `.loogle-index`). -/
   indexFile : Option System.FilePath := none
   maxResults : Nat := 200
-  /-- Omit theorems from the results (default for each query). -/
-  excludeTheorems : Bool := false
+  /-- Which declarations to search (default for each query). -/
+  settings : Find.SearchSettings := {}
   /-- In interactive mode, read JSON-encoded requests instead of plain query lines. -/
   jsonRequests : Bool := false
   wantsHelp : Bool := false
 
 def LoogleOptions.queryOptions (opts : LoogleOptions) : QueryOptions :=
-  { maxResults := opts.maxResults, excludeTheorems := opts.excludeTheorems }
+  { maxResults := opts.maxResults, settings := opts.settings }
+
+/-- Version of the on-disk index format. It is stored together with the depHash (see
+`indexKey`), so that an index written by an older loogle counts as stale and is rebuilt.
+Bump it whenever the content of the index changes.
+* 2: private declarations written by people are indexed. -/
+def indexFormatVersion : Nat := 2
+
+/-- What is stored in an index file to say what it was built against. -/
+def indexKey (depHash : String) : String := s!"{depHash} (index format {indexFormatVersion})"
 
 /-- Try to read the `depHash` field of the Lake-generated `.trace` file sitting
 next to the given module's `.olean`. Returns `none` if there is no trace file
@@ -301,10 +356,10 @@ where
     if !(← path.pathExists) then
       return .error s!"no index file at {path}"
     try
-      let ((storedHash, names, trie), _) ← unpickle Find.PickledIndex path
-      if storedHash != curDepHash then
+      let ((storedKey, names, trie), _) ← unpickle Find.PickledIndex path
+      if storedKey != indexKey curDepHash then
         return .error s!"index at {path} is stale \
-          (built against {storedHash}, current is {curDepHash})"
+          (built against {storedKey}, current is {indexKey curDepHash})"
       return .ok (← Find.Index.mkFromCache (names, trie))
     catch e =>
       return .error s!"failed to read index at {path}: {e}"
@@ -331,7 +386,7 @@ where
         let writeFresh : CoreM Find.Index := do
           let idx ← Find.Index.mk
           let (names, trie) ← idx.getCache
-          writePickle path (curDepHash, names, trie)
+          writePickle path (indexKey curDepHash, names, trie)
           return idx
         match opts.indexMode with
         | .noIndex => Find.Index.mk  -- unreachable

@@ -178,6 +178,135 @@ examples = [
     "Real.sqrt ?a * Real.sqrt ?a",
 ]
 
+# Search settings, see `Find.SearchSettings` in Loogle/Find.lean. The ids are those of
+# the --json-requests protocol; the order is the one shown to the user.
+KINDS = [
+    ("theorem", "Theorems",
+     "Declarations whose type is a proposition: theorems and lemmas, but also "
+     "e.g. instances of Prop-valued classes such as Nontrivial or Fact."),
+    ("instance", "Instances",
+     "Instances that carry data (Prop-valued instances count as theorems)."),
+    ("class", "Classes", "Type classes and their constructors."),
+    ("type", "Types", "Inductive types and structures, and their constructors."),
+    ("definition", "Definitions",
+     "Everything else: defs, abbrevs, structure fields, ..."),
+]
+LIBRARIES = [
+    ("core", "Init & Std", "Lean's core library: modules Init.* and Std.*"),
+    ("lean", "Lean & Lake", "Lean's own implementation: modules Lean.* and Lake.*"),
+    ("batteries", "Batteries", "Modules Batteries.*"),
+    ("mathlib", "Mathlib", "Modules Mathlib.*"),
+    ("other", "Other", "All other libraries"),
+]
+KIND_IDS = [k for k, _, _ in KINDS]
+LIBRARY_IDS = [l for l, _, _ in LIBRARIES]
+PAGE_SIZES = [50, 100, 200, 500]
+MAX_PAGE_SIZE = 500
+
+
+def backend_page_size():
+    """The page size of the backend: its --max-results, if forwarded, else its default."""
+    for i, arg in enumerate(loogle_extra_args):
+        value = None
+        if arg == "--max-results" and i + 1 < len(loogle_extra_args):
+            value = loogle_extra_args[i + 1]
+        elif arg.startswith("--max-results="):
+            value = arg[len("--max-results="):]
+        if value is not None:
+            try:
+                return int(value)
+            except ValueError:
+                pass
+    return 200
+
+
+default_page_size = backend_page_size()
+
+
+class Settings:
+    """The search settings of a request, from the URL parameters `exclude_theorems=on`,
+    `exclude_kinds=a,b`, `exclude_libraries=a,b`, `include_deprecated=on`,
+    `include_private=on` and `per_page=n`. Unknown ids are ignored."""
+
+    def __init__(self, params=None):
+        params = params or {}
+
+        def flag(name):
+            return params.get(name, [""])[0] in ("on", "1", "true")
+
+        def ids(name, known, extra=()):
+            given = set(extra)
+            for value in params.get(name, []):
+                given.update(part.strip() for part in value.split(","))
+            return [i for i in known if i in given]
+
+        self.exclude_kinds = ids("exclude_kinds", KIND_IDS,
+                                 ["theorem"] if flag("exclude_theorems") else [])
+        self.exclude_libraries = ids("exclude_libraries", LIBRARY_IDS)
+        self.include_deprecated = flag("include_deprecated")
+        self.include_private = flag("include_private")
+        self.per_page = None
+        try:
+            per_page = min(int(params.get("per_page", [""])[0]), MAX_PAGE_SIZE)
+            if per_page >= 1 and per_page != default_page_size:
+                self.per_page = per_page
+        except ValueError:
+            pass
+
+    @property
+    def exclude_theorems(self):
+        return "theorem" in self.exclude_kinds
+
+    def is_advanced_default(self):
+        """Whether everything but "Exclude theorems" has its default value."""
+        return (self.exclude_kinds in ([], ["theorem"]) and not self.exclude_libraries
+                and not self.include_deprecated and not self.include_private
+                and self.per_page is None)
+
+    def nothing_selected(self):
+        """Why the settings leave nothing to search, if they do."""
+        if len(self.exclude_kinds) == len(KIND_IDS):
+            return "No kinds of declarations are selected in the search settings."
+        if len(self.exclude_libraries) == len(LIBRARY_IDS):
+            return "No libraries are selected in the search settings."
+        return None
+
+    def request_fields(self):
+        """The fields of a --json-requests request. Only settings that differ from the
+        defaults are sent, so that the worker's own defaults (e.g. a forwarded
+        `--exclude-theorems`) still apply otherwise."""
+        fields = {}
+        if self.exclude_kinds:
+            fields["exclude_kinds"] = self.exclude_kinds
+        if self.exclude_libraries:
+            fields["exclude_libraries"] = self.exclude_libraries
+        if self.include_deprecated:
+            fields["include_deprecated"] = True
+        if self.include_private:
+            fields["include_private"] = True
+        if self.per_page is not None:
+            fields["max_results"] = self.per_page
+        return fields
+
+    def query_string(self):
+        """The settings as URL parameters, each starting with `&`; empty for the defaults."""
+        qs = ""
+        if self.exclude_theorems:
+            qs += "&exclude_theorems=on"
+        other_kinds = [k for k in self.exclude_kinds if k != "theorem"]
+        if other_kinds:
+            qs += "&exclude_kinds=" + ",".join(other_kinds)
+        if self.exclude_libraries:
+            qs += "&exclude_libraries=" + ",".join(self.exclude_libraries)
+        if self.include_deprecated:
+            qs += "&include_deprecated=on"
+        if self.include_private:
+            qs += "&include_private=on"
+        if self.per_page is not None:
+            qs += f"&per_page={self.per_page}"
+        return qs
+
+
 class Loogle():
     def __init__(self):
         self.start()
@@ -231,13 +360,9 @@ class Loogle():
     def is_alive(self):
         return self.loogle.poll() is None
 
-    def do_query(self, query, exclude_theorems, offset=0):
-        # One JSON object per line; json.dumps escapes any newlines. Options are
-        # only sent when set, so that the worker's own defaults (e.g. a
-        # forwarded `--exclude-theorems`) still apply otherwise.
-        request = {"query": query}
-        if exclude_theorems:
-            request["exclude_theorems"] = True
+    def do_query(self, query, settings, offset=0):
+        # One JSON object per line; json.dumps escapes any newlines.
+        request = {"query": query, **settings.request_fields()}
         if offset:
             request["offset"] = offset
         request = json.dumps(request)
@@ -277,13 +402,14 @@ class Loogle():
                 "removing worker from pool.",
                 "_backend_error": True}
 
-    def query(self, query, exclude_theorems=False, offset=0):
+    def query(self, query, settings=None, offset=0):
+        settings = settings or Settings()
         m_queries.inc()
-        flags = " (excluding theorems)" if exclude_theorems else ""
+        flags = f" ({settings.query_string()[1:]})" if settings.query_string() else ""
         if offset:
             flags += f" (offset {offset})"
         print(f"Query: {json.dumps(query)}{flags}", flush=True)
-        output = self.do_query(query, exclude_theorems, offset)
+        output = self.do_query(query, settings, offset)
         if "error" in output and not output.pop("_backend_error", False):
             m_errors_loogle.inc()
         # Later pages repeat the count of the first one; observe it only once.
@@ -340,10 +466,10 @@ def _return_or_drop_worker(worker):
 DOCS_URL = "https://leanprover-community.github.io/mathlib4_docs/"
 
 # link formatting
-def locallink(query, exclude_theorems=False, offset=0):
+def locallink(query, settings=None, offset=0):
     link = f"?q={urllib.parse.quote(query)}"
-    if exclude_theorems:
-        link += "&exclude_theorems=on"
+    if settings is not None:
+        link += settings.query_string()
     if offset:
         link += f"&offset={offset}"
     return link
@@ -354,13 +480,51 @@ def querylink(query):
 def doclink(hit):
     name = hit["name"]
     modpath = hit["module"].replace(".","/")
-    return f"{DOCS_URL}{urllib.parse.quote(modpath)}.html#{urllib.parse.quote(name)}"
+    link = f"{DOCS_URL}{urllib.parse.quote(modpath)}.html"
+    # The docs do not list private declarations, so link to their module.
+    if not hit.get("private"):
+        link += f"#{urllib.parse.quote(name)}"
+    return link
 
 def zulHit(hit):
     return f"[{hit['name']}]({doclink(hit)})"
 
 def zulQuery(sugg):
     return f"[`{sugg}`]({querylink(sugg)})"
+
+def settings_panel(settings):
+    """The "Advanced settings" below the "Exclude theorems" box. It is open when any of
+    its settings differs from the default. The kind and library boxes have no name;
+    the submit handler turns the unticked ones into the hidden fields."""
+    def box(attr, id, label, title, checked):
+        return (f'<label title="{html.escape(title)}"><input type="checkbox" '
+                f'{attr}="{id}"{" checked" if checked else ""}>{html.escape(label)}</label>')
+    kinds = "".join(box("data-kind", k, label, title, k not in settings.exclude_kinds)
+                    for k, label, title in KINDS)
+    libraries = "".join(
+        box("data-library", l, label, title, l not in settings.exclude_libraries)
+        for l, label, title in LIBRARIES)
+    per_page = settings.per_page or default_page_size
+    sizes = sorted(set(PAGE_SIZES) | {default_page_size, per_page})
+    options = "".join(f'<option value="{n}"{" selected" if n == per_page else ""}>{n}</option>'
+                      for n in sizes)
+    other_kinds = ",".join(k for k in settings.exclude_kinds if k != "theorem")
+    return f"""
+        <details id="settings"{"" if settings.is_advanced_default() else " open"}>
+        <summary>Advanced settings</summary>
+        <fieldset><legend>Kinds of declarations</legend>{kinds}</fieldset>
+        <input type="hidden" name="exclude_kinds" value="{html.escape(other_kinds)}">
+        <fieldset><legend>Libraries</legend>{libraries}</fieldset>
+        <input type="hidden" name="exclude_libraries" value="{html.escape(",".join(settings.exclude_libraries))}">
+        <fieldset><legend>Also include</legend>
+        <label title="Declarations marked @[deprecated]. They are shown struck through."><input type="checkbox" name="include_deprecated" value="on"{" checked" if settings.include_deprecated else ""}>Deprecated declarations</label>
+        <label title="Private declarations written by people (not auto-generated ones). They are listed under the name they were declared with."><input type="checkbox" name="include_private" value="on"{" checked" if settings.include_private else ""}>Private declarations</label>
+        </fieldset>
+        <fieldset><legend>Results per page</legend>
+        <select name="per_page" data-default="{default_page_size}">{options}</select>
+        </fieldset>
+        </details>"""
+
 
 # Lets browsers offer Loogle as a search engine (nomeata/loogle#14).
 OPENSEARCH_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
@@ -556,7 +720,7 @@ class MyHandler(HandlerBase):
             overloaded = False
             url = urllib.parse.urlparse(self.path)
             want_json = False
-            exclude_theorems = False
+            settings = Settings()
             user_agent = self.headers.get("user-agent", "") or ""
 
             if url.path == "/loogle.png":
@@ -606,7 +770,7 @@ class MyHandler(HandlerBase):
 
             url_query = url.query
             params = urllib.parse.parse_qs(url_query)
-            exclude_theorems = params.get("exclude_theorems", [""])[0] in ("on", "1", "true")
+            settings = Settings(params)
             try:
                 offset = max(0, int(params.get("offset", ["0"])[0]))
             except ValueError:
@@ -638,7 +802,9 @@ class MyHandler(HandlerBase):
                     m_client.labels("web").inc()
 
                 query = params["q"][0].strip().removeprefix("#find ").strip()
-                if query:
+                if query and settings.nothing_selected():
+                    result = {"error": settings.nothing_selected()}
+                elif query:
                     query = re.sub(r'\s', ' ', query, flags=re.UNICODE)
                     try:
                         worker = pool.get(block=False)
@@ -647,7 +813,7 @@ class MyHandler(HandlerBase):
                         overloaded = True
                     else:
                         try:
-                            result = worker.query(query, exclude_theorems, offset)
+                            result = worker.query(query, settings, offset)
                         finally:
                             _return_or_drop_worker(worker)
 
@@ -719,6 +885,21 @@ class MyHandler(HandlerBase):
                     /* Search options below the query */
                     .searchoptions { margin-top: 0.5rem; font-size: 0.9em; }
                     .searchoptions input { margin-right: 0.3rem; }
+                    .searchoptions details { margin-top: 0.3rem; }
+                    .searchoptions summary { cursor: pointer; color: var(--color-darkGrey); }
+                    .searchoptions fieldset {
+                      border: none; padding: 0; margin: 0.4rem 0 0 1rem;
+                    }
+                    .searchoptions legend { padding: 0; font-weight: bold; }
+                    .searchoptions fieldset label { margin-right: 1.2rem; white-space: nowrap; }
+                    .searchoptions select { width: auto; padding: 0.1rem 2rem 0.1rem 0.5rem; }
+
+                    /* Notes next to a hit */
+                    .note {
+                      font-size: 0.75em; color: var(--color-darkGrey);
+                      border: 1px solid var(--color-lightGrey); border-radius: 3px;
+                      padding: 0 0.3em;
+                    }
 
                     /* Copy buttons */
                     span.copy { cursor: pointer; }
@@ -756,7 +937,8 @@ class MyHandler(HandlerBase):
                 <button type="submit" name="lucky" value="yes" title="Directly jump to the documentation of the first hit.">#lucky</button>
                 </div>
                 <div class="searchoptions">
-                <label title="Omit declarations whose type is a proposition: theorems and lemmas, but also e.g. instances of Prop-valued classes such as Nontrivial or Fact."><input type="checkbox" name="exclude_theorems" value="on"{" checked" if exclude_theorems else ""}>Exclude theorems</label>
+                <label title="Omit declarations whose type is a proposition: theorems and lemmas, but also e.g. instances of Prop-valued classes such as Nontrivial or Fact."><input type="checkbox" id="exclude_theorems" name="exclude_theorems" value="on"{" checked" if settings.exclude_theorems else ""}>Exclude theorems</label>
+                {settings_panel(settings)}
                 </div>
                 </form>
                 </section>
@@ -795,8 +977,13 @@ class MyHandler(HandlerBase):
                     name = hit["name"]
                     mod = hit["module"]
                     type = hit["type"]
+                    label = html.escape(name)
+                    if hit.get("deprecated"):
+                        label = f"<s>{label}</s>"
+                    notes = "".join(f' <span class="note">{note}</span>'
+                                    for note in ("private", "deprecated") if hit.get(note))
                     self.wfile.write(bytes(f"""
-                        <li><a href="{doclink(hit)}">{html.escape(name)}</a> <small><span class="copy" title="Copy to clipboard" data-text="{html.escape(name)}">📋</span> {html.escape(mod)}</small><br><tt>{html.escape(type)}</tt></li>
+                        <li><a href="{html.escape(doclink(hit))}">{label}</a>{notes} <small><span class="copy" title="Copy to clipboard" data-text="{html.escape(name)}">📋</span> {html.escape(mod)}</small><br><tt>{html.escape(type)}</tt></li>
                     """, "utf-8"))
                 self.wfile.write(b"""
                     </ul>
@@ -811,9 +998,9 @@ class MyHandler(HandlerBase):
                     more = min(len(result["hits"]), count - shown)
                     self.wfile.write(bytes(f"""
                         <p><a class="button" id="showmore"
-                              href="{html.escape(locallink(query, exclude_theorems, shown))}"
+                              href="{html.escape(locallink(query, settings, shown))}"
                               data-query="{html.escape(query)}"
-                              data-exclude="{"on" if exclude_theorems else ""}"
+                              data-settings="{html.escape(settings.query_string())}"
                               data-first="{offset}" data-offset="{shown}" data-count="{count}"
                               data-docs="{html.escape(DOCS_URL)}"
                            >Show {more} more</a>
@@ -822,8 +1009,8 @@ class MyHandler(HandlerBase):
             if "suggestions" in result:
                 self.wfile.write(b'<h2>Did you maybe mean</h2><ul>')
                 for sugg in result["suggestions"]:
-                    link = locallink(sugg, exclude_theorems)
-                    self.wfile.write(bytes(f'<li>🔍 <a href={link}><code>{html.escape(sugg)}</code></a></li>', "utf-8"))
+                    link = locallink(sugg, settings)
+                    self.wfile.write(bytes(f'<li>🔍 <a href="{html.escape(link)}"><code>{html.escape(sugg)}</code></a></li>', "utf-8"))
                 self.wfile.write(b'</ul>')
 
             self.wfile.write(blurb)
@@ -870,7 +1057,31 @@ class MyHandler(HandlerBase):
                 })
                 form.addEventListener('submit', event => {
                     hiddenInput.value = queryInput.innerText;
+                    // Turn the unticked boxes of the search settings into the
+                    // exclude_kinds / exclude_libraries parameters, and leave out
+                    // settings that have their default value.
+                    const unticked = attr => [...form.querySelectorAll(`input[${attr}]`)]
+                        .filter(box => !box.checked)
+                        .map(box => box.getAttribute(attr))
+                        .filter(id => id !== 'theorem');  // that is exclude_theorems
+                    for (const [field, attr] of [['exclude_kinds', 'data-kind'],
+                                                 ['exclude_libraries', 'data-library']]) {
+                        const input = form.elements[field];
+                        input.value = unticked(attr).join(',');
+                        input.disabled = !input.value;
+                    }
+                    const perPage = form.elements['per_page'];
+                    perPage.disabled = perPage.value === perPage.dataset.default;
                 })
+                // "Exclude theorems" and the "Theorems" box of the settings are one setting.
+                const excludeTheorems = document.getElementById('exclude_theorems');
+                const theoremsBox = form.querySelector('input[data-kind="theorem"]');
+                excludeTheorems.addEventListener('change', () => {
+                    theoremsBox.checked = !excludeTheorems.checked;
+                });
+                theoremsBox.addEventListener('change', () => {
+                    excludeTheorems.checked = !theoremsBox.checked;
+                });
 
                 // Implement the copy buttons (delegated, so appended hits work too)
                 document.addEventListener('click', event => {
@@ -894,9 +1105,22 @@ class MyHandler(HandlerBase):
                     const renderHit = hit => {
                         const li = document.createElement('li');
                         const a = document.createElement('a');
-                        a.href = docs + quote((hit.module || '').replaceAll('.', '/')) +
-                            '.html#' + quote(hit.name);
-                        a.textContent = hit.name;
+                        a.href = docs + quote((hit.module || '').replaceAll('.', '/')) + '.html' +
+                            (hit.private ? '' : '#' + quote(hit.name));
+                        if (hit.deprecated) {
+                            const s = document.createElement('s');
+                            s.textContent = hit.name;
+                            a.append(s);
+                        } else {
+                            a.textContent = hit.name;
+                        }
+                        const notes = ['private', 'deprecated'].filter(note => hit[note])
+                            .flatMap(note => {
+                                const span = document.createElement('span');
+                                span.className = 'note';
+                                span.textContent = note;
+                                return [' ', span];
+                            });
                         const small = document.createElement('small');
                         const copy = document.createElement('span');
                         copy.className = 'copy';
@@ -906,7 +1130,7 @@ class MyHandler(HandlerBase):
                         small.append(copy, ' ' + (hit.module || ''));
                         const tt = document.createElement('tt');
                         tt.textContent = hit.type;
-                        li.append(a, ' ', small, document.createElement('br'), tt);
+                        li.append(a, ...notes, ' ', small, document.createElement('br'), tt);
                         return li;
                     };
                     let loading = false;
@@ -920,9 +1144,8 @@ class MyHandler(HandlerBase):
                         showMore.textContent = 'Loading\\u2026';
                         try {
                             const offset = parseInt(showMore.dataset.offset);
-                            let url = 'json?q=' + encodeURIComponent(showMore.dataset.query) +
-                                '&offset=' + offset;
-                            if (showMore.dataset.exclude) url += '&exclude_theorems=on';
+                            const url = 'json?q=' + encodeURIComponent(showMore.dataset.query) +
+                                showMore.dataset.settings + '&offset=' + offset;
                             const resp = await fetch(url, { headers: { 'X-Loogle-Client': 'loogle-web' } });
                             const data = await resp.json();
                             if (data.error) throw new Error(data.error);
