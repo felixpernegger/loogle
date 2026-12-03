@@ -47,7 +47,11 @@ structure QueryOptions where
 def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : CoreM Result :=
   withCurrHeartbeats do
     let (r, suggs) ← tryCatchRuntimeEx
-      (handler := fun e => do return (.error (← e.toMessageData.toString), #[])) do
+      (handler := fun e => do
+        -- `addMessageContext` is needed for lazy parts of the message (e.g. the hint
+        -- attached to heartbeat timeouts), which otherwise render as
+        -- "(invalid MessageData.lazy, missing context)".
+        return (.error (← (← addMessageContext e.toMessageData).toString), #[])) do
         match runStandaloneParser (← getEnv) queryParser query with
         | .error err => pure $ (.error err, #[])
         | .ok s => do
@@ -62,7 +66,7 @@ def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : Core
               pure $ (.ok result, suggs)
             | .error err => do
               let suggs ← err.suggestions.mapM Loogle.Find.renderFilters
-              return (.error (← err.message.toString), suggs)
+              return (.error (← (← addMessageContext err.message).toString), suggs)
     let heartbeats := ((← IO.getNumHeartbeats) - (← getInitHeartbeats )) / 1000
     return (r, suggs, heartbeats)
 
