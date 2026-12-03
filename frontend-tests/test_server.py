@@ -323,6 +323,9 @@ class SingleWorkerTests(unittest.TestCase):
         self.assertIn('data-kind="theorem">', body)
         self.assertIn('data-kind="instance" checked>', body)
         self.assertIn('<option value="200" selected>', body)
+        # Each group of boxes has "Select all" / "Clear all" buttons that do not submit.
+        self.assertEqual(body.count('<button type="button" data-select="all">'), 3)
+        self.assertEqual(body.count('<button type="button" data-select="none">'), 3)
         # Open as soon as another setting differs from the default.
         status, _, body = http_get(
             self.server, "/?q=hello&exclude_libraries=lean&exclude_kinds=class&per_page=50")

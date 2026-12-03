@@ -503,7 +503,8 @@ def zulQuery(sugg):
 def settings_panel(settings):
     """The "Advanced settings" below the "Exclude theorems" box. It is open when any of
     its settings differs from the default. The kind and library boxes have no name;
-    the submit handler turns the unticked ones into the hidden fields."""
+    the submit handler turns the unticked ones into the hidden fields. Each group of
+    boxes has "Select all" / "Clear all" buttons (handled by the page's script)."""
     def box(attr, id, label, title, checked):
         return (f'<label title="{html.escape(title)}"><input type="checkbox" '
                 f'{attr}="{id}"{" checked" if checked else ""}>{html.escape(label)}</label>')
@@ -517,14 +518,18 @@ def settings_panel(settings):
     options = "".join(f'<option value="{n}"{" selected" if n == per_page else ""}>{n}</option>'
                       for n in sizes)
     other_kinds = ",".join(k for k in settings.exclude_kinds if k != "theorem")
+    def legend(text):
+        return (f'<legend>{text}<span class="selectall">'
+                '<button type="button" data-select="all">Select all</button>'
+                '<button type="button" data-select="none">Clear all</button></span></legend>')
     return f"""
         <details id="settings"{"" if settings.is_advanced_default() else " open"}>
         <summary>Advanced settings</summary>
-        <fieldset><legend>Kinds of declarations</legend>{kinds}</fieldset>
+        <fieldset>{legend("Kinds of declarations")}{kinds}</fieldset>
         <input type="hidden" name="exclude_kinds" value="{html.escape(other_kinds)}">
-        <fieldset><legend>Libraries</legend>{libraries}</fieldset>
+        <fieldset>{legend("Libraries")}{libraries}</fieldset>
         <input type="hidden" name="exclude_libraries" value="{html.escape(",".join(settings.exclude_libraries))}">
-        <fieldset><legend>Also include</legend>
+        <fieldset>{legend("Also include")}
         <label title="Declarations marked @[deprecated]. They are shown struck through."><input type="checkbox" name="include_deprecated" value="on"{" checked" if settings.include_deprecated else ""}>Deprecated declarations</label>
         <label title="Private declarations written by people (not auto-generated ones). They are listed under the name they were declared with."><input type="checkbox" name="include_private" value="on"{" checked" if settings.include_private else ""}>Private declarations</label>
         </fieldset>
@@ -900,6 +905,13 @@ class MyHandler(HandlerBase):
                     }
                     .searchoptions legend { padding: 0; font-weight: bold; }
                     .searchoptions fieldset label { margin-right: 1.2rem; white-space: nowrap; }
+                    .searchoptions .selectall button {
+                      background: none; border: none; padding: 0; margin-left: 0.8rem;
+                      font: inherit; font-weight: normal;
+                      text-transform: none; letter-spacing: normal;
+                      color: var(--color-primary); cursor: pointer;
+                    }
+                    .searchoptions .selectall button:hover { text-decoration: underline; }
                     /* chota draws the arrow at the right of the content box, which with
                        `width: auto` ends right after the text; put it in the right padding. */
                     .searchoptions select {
@@ -1094,6 +1106,20 @@ class MyHandler(HandlerBase):
                 });
                 theoremsBox.addEventListener('change', () => {
                     excludeTheorems.checked = !theoremsBox.checked;
+                });
+                // "Select all" / "Clear all" of a group of boxes. Changed boxes get a
+                // change event, so that the "Theorems" box updates "Exclude theorems".
+                form.addEventListener('click', event => {
+                    const button = event.target.closest('button[data-select]');
+                    if (!button) return;
+                    const checked = button.dataset.select === 'all';
+                    for (const box of button.closest('fieldset')
+                                            .querySelectorAll('input[type=checkbox]')) {
+                        if (box.checked !== checked) {
+                            box.checked = checked;
+                            box.dispatchEvent(new Event('change'));
+                        }
+                    }
                 });
 
                 // Implement the copy buttons (delegated, so appended hits work too)
