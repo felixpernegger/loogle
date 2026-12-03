@@ -98,9 +98,12 @@ Every declaration has exactly one kind, the first of these that applies:
   instances, axioms and structure fields, constructors of inductive
   propositions, and `def`s of proposition type;
 * an *instance* (that carries data);
-* a *class*, or a constructor of one;
-* a *type*: an inductive type or structure, or a constructor of one;
-* a *definition*: everything else, e.g. `def`s, `abbrev`s and structure fields.
+* a *class*;
+* a *type*: a declaration whose type is `Type u` or a function type ending in
+  it, so a structure or inductive type, but also e.g. `def Matrix`; `Prop`-valued
+  predicates do not count;
+* a *definition*: everything else, e.g. functions, constructors, structure
+  fields and predicates.
 
 Deprecated declarations are left out unless `--include-deprecated` is given.
 Private declarations are left out unless `--include-private` is given; only

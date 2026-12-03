@@ -520,13 +520,18 @@ structure MyStructKindQW where
   fieldKindQW : Nat
 def myDefKindQW : Nat := 0
 theorem myThmKindQW : myDefKindQW = 0 := rfl
+-- Types are recognized by their type, not by how they were declared.
+def MySynonymKindQW (α : Type) : Type := α
+def myPredKindQW (n : Nat) : Prop := n = 0
 
 /--
-info: Found 9 declarations whose name contains "KindQW".
+info: Found 11 declarations whose name contains "KindQW".
 • MyClassKindQW
 • MyStructKindQW
 • myDefKindQW
 • myInstKindQW
+• MySynonymKindQW
+• myPredKindQW
 • MyClassKindQW.mk
 • MyClassKindQW.valKindQW
 • MyStructKindQW.fieldKindQW
@@ -537,11 +542,10 @@ info: Found 9 declarations whose name contains "KindQW".
 #find "KindQW"
 
 /--
-info: Found 9 declarations whose name contains "KindQW".
-Of these, 4 are not types or definitions.
+info: Found 11 declarations whose name contains "KindQW".
+Of these, 3 are not types or definitions.
 • MyClassKindQW
 • myInstKindQW
-• MyClassKindQW.mk
 • myThmKindQW
 -/
 #guard_msgs in
@@ -549,11 +553,14 @@ set_option find.excludeKinds "definition,type" in
 #find "KindQW"
 
 /--
-info: Found 9 declarations whose name contains "KindQW".
-Of these, 6 are not theorems or classes.
+info: Found 11 declarations whose name contains "KindQW".
+Of these, 9 are not theorems or classes.
 • MyStructKindQW
 • myDefKindQW
 • myInstKindQW
+• MySynonymKindQW
+• myPredKindQW
+• MyClassKindQW.mk
 • MyClassKindQW.valKindQW
 • MyStructKindQW.fieldKindQW
 • MyStructKindQW.mk
@@ -561,6 +568,16 @@ Of these, 6 are not theorems or classes.
 #guard_msgs in
 set_option find.excludeKinds "class, theorem" in
 set_option find.excludeTheorems true in
+#find "KindQW"
+
+/--
+info: Found 11 declarations whose name contains "KindQW".
+Of these, 2 are not theorems, instances, classes or definitions.
+• MyStructKindQW
+• MySynonymKindQW
+-/
+#guard_msgs in
+set_option find.excludeKinds "theorem,instance,class,definition" in
 #find "KindQW"
 
 /-- error: invalid value of option `find.excludeKinds`: unknown kind "lemma" -/
@@ -571,12 +588,14 @@ set_option find.excludeKinds "lemma" in
 -- Search settings: libraries. Declarations of the current file are never left out.
 
 /--
-info: Found 9 declarations whose name contains "KindQW".
-Of these, 9 are not from Init/Std or other libraries.
+info: Found 11 declarations whose name contains "KindQW".
+Of these, 11 are not from Init/Std or other libraries.
 • MyClassKindQW
 • MyStructKindQW
 • myDefKindQW
 • myInstKindQW
+• MySynonymKindQW
+• myPredKindQW
 • MyClassKindQW.mk
 • MyClassKindQW.valKindQW
 • MyStructKindQW.fieldKindQW

@@ -428,11 +428,12 @@ inductive DeclKind where
   | «theorem»
   /-- Instances that are not theorems, i.e. carry data. -/
   | «instance»
-  /-- Type classes and their constructors. -/
+  /-- Type classes. -/
   | «class»
-  /-- Inductive types and structures (other than classes) and their constructors. -/
+  /-- Type formers in the sense of `isTypeFormer`: structures and inductive types, but also
+  `def`s and `abbrev`s such as `Matrix` or `OrderDual`. -/
   | type
-  /-- Everything else: `def`s, `abbrev`s, `opaque`s, structure fields carrying data, … -/
+  /-- Everything else: functions, constructors, structure fields, predicates, … -/
   | definition
   deriving BEq, Inhabited, Repr
 
@@ -463,17 +464,29 @@ def plural : DeclKind → String
 
 end DeclKind
 
+/-- Whether a constant is a type former: its type is `Type u`, or a function type ending in
+one, after unfolding reducible definitions. A codomain `Sort u` counts unless `u` is `0`, so
+universe-polymorphic types like `PUnit` are type formers, but predicates (`Prop`-valued) are not.
+
+This looks at the type, not the kind of declaration, because whether a type is introduced as a
+`structure` (like `Set`) or as a `def` (like `Matrix`) is an implementation detail. -/
+def isTypeFormer (ci : ConstantInfo) : MetaM Bool :=
+  withReducible <| forallTelescopeReducing ci.type fun _ body => do
+    match ← whnf body with
+    | .sort l => return !l.normalize.isZero
+    | _ => return false
+
 /-- The kind of a declaration. Every declaration has exactly one kind, given by the first of
-these that applies: it is a theorem (in the sense of `isProof`), an instance, a class (or a
-constructor of one), an inductive type (or a constructor of one), or else a definition. -/
+these that applies: it is a theorem (in the sense of `isProof`), an instance, a class, a type
+(in the sense of `isTypeFormer`), or else a definition. In particular constructors and structure
+fields are definitions (or theorems). -/
 def declKind (ci : ConstantInfo) : MetaM DeclKind := do
   if ← isProof ci then return .«theorem»
   let env ← getEnv
   if isInstanceCore env ci.name then return .«instance»
-  match ci with
-  | .inductInfo _ => return if isClass env ci.name then .«class» else .type
-  | .ctorInfo c => return if isClass env c.induct then .«class» else .type
-  | _ => return .definition
+  if isClass env ci.name then return .«class»
+  if ← isTypeFormer ci then return .type
+  return .definition
 
 /-- Groups of libraries that search results can be restricted to, by the first component of the
 name of the module that defines a declaration. -/

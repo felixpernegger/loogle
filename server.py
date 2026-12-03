@@ -186,10 +186,12 @@ KINDS = [
      "e.g. instances of Prop-valued classes such as Nontrivial or Fact."),
     ("instance", "Instances",
      "Instances that carry data (Prop-valued instances count as theorems)."),
-    ("class", "Classes", "Type classes and their constructors."),
-    ("type", "Types", "Inductive types and structures, and their constructors."),
+    ("class", "Classes", "Type classes."),
+    ("type", "Types",
+     "Declarations that make a type: structures and inductive types, but also defs "
+     "such as Matrix or OrderDual (but not Prop-valued predicates)."),
     ("definition", "Definitions",
-     "Everything else: defs, abbrevs, structure fields, ..."),
+     "Everything else: functions, constructors, structure fields, predicates, ..."),
 ]
 LIBRARIES = [
     ("core", "Init & Std", "Lean's core library: modules Init.* and Std.*"),
