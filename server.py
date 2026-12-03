@@ -198,7 +198,9 @@ LIBRARIES = [
     ("lean", "Lean & Lake", "Lean's own implementation: modules Lean.* and Lake.*"),
     ("batteries", "Batteries", "Modules Batteries.*"),
     ("mathlib", "Mathlib", "Modules Mathlib.*"),
-    ("other", "Other", "All other libraries"),
+    ("other", "Other*",
+     "All other libraries. For Mathlib these are the packages it imports: "
+     "Aesop, Qq, ProofWidgets, Plausible, ImportGraph and LeanSearchClient."),
 ]
 KIND_IDS = [k for k, _, _ in KINDS]
 LIBRARY_IDS = [l for l, _, _ in LIBRARIES]
