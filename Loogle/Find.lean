@@ -355,9 +355,9 @@ search rather than a constant lookup). -/
 def suggestQuoted (needle : SourceInfo) (filters : Array Term) : Array (Array Term) := Id.run do
   let mut results := #[]
   for (filter, i) in filters.zipIdx do
-    if let .ident si str _ _ := filter.raw then
+    if let .ident si _ name _ := filter.raw then
       if SourceInfo.beq needle si then
-        let strFilter : Term := ⟨Syntax.mkStrLit str.toString⟩
+        let strFilter : Term := ⟨Syntax.mkStrLit (name.toString (escape := false))⟩
         results := results.push (filters.set! i strFilter)
   return results
 

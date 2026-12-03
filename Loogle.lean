@@ -44,6 +44,32 @@ structure QueryOptions where
   /-- Number of (sorted) hits to skip, for paging. -/
   offset : Nat := 0
 
+/-- Parse a query. If it does not parse because some filters are keywords (`repeat`, `def`),
+search for these as names instead (see `Loogle.escapeKeywords`), and return a note that says
+so. -/
+def parseQuery (env : Environment) (query : String) : Except String (Syntax × Option String) :=
+  match runStandaloneParser env queryParser query with
+  | .ok s => .ok (s, none)
+  | .error err =>
+    match escapeKeywords env query with
+    | none => .error err
+    | some (query', keywords) =>
+      match runStandaloneParser env queryParser query' with
+      | .error _ => .error err
+      | .ok s =>
+        let words := keywords.toList.map (s!"`{·}`")
+        let escaped := keywords.toList.map (s!"`«{·}»`")
+        let and (xs : List String) := match xs.reverse with
+          | [] => ""
+          | [x] => x
+          | x :: rest => ", ".intercalate rest.reverse ++ " and " ++ x
+        let note := if keywords.size == 1 then
+            s!"{and words} is a Lean keyword, so it was searched for as the name {and escaped}."
+          else
+            s!"{and words} are Lean keywords, so they were searched for as the names \
+              {and escaped}."
+        .ok (s, some note)
+
 def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : CoreM Result :=
   withCurrHeartbeats do
     let (r, suggs) ← tryCatchRuntimeEx
@@ -52,9 +78,9 @@ def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : Core
         -- attached to heartbeat timeouts), which otherwise render as
         -- "(invalid MessageData.lazy, missing context)".
         return (.error (← (← addMessageContext e.toMessageData).toString), #[])) do
-        match runStandaloneParser (← getEnv) queryParser query with
+        match parseQuery (← getEnv) query with
         | .error err => pure $ (.error err, #[])
-        | .ok s => do
+        | .ok (s, note?) => do
           let filters : Array Term :=
             (Syntax.SepArray.mk (sep := ", ") s.getArgs).getElems.map (⟨·⟩)
           MetaM.run' do
@@ -63,10 +89,17 @@ def runQuery (index : Find.Index) (qopts : QueryOptions) (query : String) : Core
                 (offset := qopts.offset) with
             | .ok result => do
               let suggs ← result.suggestions.mapM Loogle.Find.renderFilters
+              let result := match note? with
+                | some note => { result with header := m!"{note}\n" ++ result.header }
+                | none => result
               pure $ (.ok result, suggs)
             | .error err => do
               let suggs ← err.suggestions.mapM Loogle.Find.renderFilters
-              return (.error (← (← addMessageContext err.message).toString), suggs)
+              let msg ← (← addMessageContext err.message).toString
+              let msg := match note? with
+                | some note => note ++ "\n" ++ msg
+                | none => msg
+              return (.error msg, suggs)
     let heartbeats := ((← IO.getNumHeartbeats) - (← getInitHeartbeats )) / 1000
     return (r, suggs, heartbeats)
 

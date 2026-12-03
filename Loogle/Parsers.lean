@@ -75,4 +75,53 @@ def runStandaloneParser (env : Environment) (p : Parser) (input : String)
   else
     Except.error ((s.mkError "end of input").toErrorMsg ictx)
 
+/-- Split a query at its top-level commas: those not inside a string literal, an escaped
+identifier `«…»` or brackets. The parts keep their surrounding whitespace, so joining them
+with `","` gives back the input. -/
+def splitTopLevelCommas (input : String) : List String := Id.run do
+  let mut parts : Array String := #[]
+  let mut cur : String := ""
+  let mut depth : Nat := 0
+  let mut inString := false
+  let mut inGuillemets := false
+  let mut escaped := false
+  for c in input.toList do
+    if inString then
+      if escaped then escaped := false
+      else if c == '\\' then escaped := true
+      else if c == '"' then inString := false
+    else if inGuillemets then
+      if c == '»' then inGuillemets := false
+    else if c == '"' then inString := true
+    else if c == '«' then inGuillemets := true
+    else if "([{⟨⦃".contains c then depth := depth + 1
+    else if ")]}⟩⦄".contains c then depth := depth - 1
+    else if c == ',' && depth == 0 then
+      parts := parts.push cur
+      cur := ""
+      continue
+    cur := cur.push c
+  return (parts.push cur).toList
+
+/-- A query like `repeat` or `def` does not parse, because the word is a keyword
+(nomeata/loogle#15). This finds the top-level filters of `input` that consist of a single
+identifier-like keyword that does not parse as a term on its own (unlike `Type` or `this`),
+and writes them as escaped identifiers (`«repeat»`), so that they are searched for like any
+other name. Returns the rewritten query and the keywords, or `none` if there are none. -/
+def escapeKeywords (env : Environment) (input : String) : Option (String × Array String) :=
+  Id.run do
+    let table := getTokenTable env
+    let mut keywords := #[]
+    let mut parts := #[]
+    for part in splitTopLevelCommas input do
+      let word := part.trimAscii.toString
+      if !word.isEmpty && isIdFirst word.front && !word.contains '»' &&
+          (table.find? word).isSome &&
+          (runStandaloneParser env (categoryParser `term 0) word) matches .error _ then
+        keywords := keywords.push word
+        parts := parts.push (part.replace word s!"«{word}»")
+      else
+        parts := parts.push part
+    if keywords.isEmpty then none else some (",".intercalate parts.toList, keywords)
+
 end Loogle

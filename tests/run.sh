@@ -200,6 +200,30 @@ UNDERSCORE_EXPECTED='Cannot search for _. Did you forget to put a term pattern i
 run_scenario "lake-env underscore-only filter" "$UNDERSCORE_EXPECTED" \
   bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod '_'"
 
+# A keyword such as `repeat` does not parse as a term; it is searched for as
+# the name `«repeat»` instead, with a note, so the usual suggestions appear
+# (nomeata/loogle#15). Also as one of several filters, and with a comma in a
+# string literal, which must not be taken for a filter separator.
+KW_EXPECTED='`repeat` is a Lean keyword, so it was searched for as the name `«repeat»`.
+unknown identifier '\''repeat'\''
+Maybe you meant:
+* "repeat"
+* Nat.repeat'
+run_scenario "lake-env keyword query" "$KW_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod 'repeat'"
+KW_MULTI_EXPECTED='`def` is a Lean keyword, so it was searched for as the name `«def»`.
+unknown identifier '\''def'\''
+Maybe you meant:
+* myUniqueValue, "def"'
+run_scenario "lake-env keyword among filters" "$KW_MULTI_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod 'myUniqueValue, def'"
+KW_STR_EXPECTED='`at` and `if` are Lean keywords, so they were searched for as the names `«at»` and `«if»`.
+unknown identifier '\''at'\''
+Maybe you meant:
+* "a, b", "at", «if»'
+run_scenario "lake-env keywords next to a string with a comma" "$KW_STR_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod '\"a, b\", at, if'"
+
 # Multiple filters where one is a turnstile pattern.
 MIXED_EXPECTED='Found one declaration mentioning myUniqueValue and Eq.
 Of these, one matches your pattern(s).
