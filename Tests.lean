@@ -212,7 +212,7 @@ elab s:"#assert_match " name_s:ident query:term : command => liftTermElabM do
     let name := Lean.TSyntax.getId name_s
     let matcher ←
       if isConcl then matchConclusion pat else matchAnywhere pat
-    let c := (← getEnv).constants.find! name
+    let c ← getConstInfo name
     unless ← matcher c do
       logErrorAt s "Pattern does not match when it should!"
 

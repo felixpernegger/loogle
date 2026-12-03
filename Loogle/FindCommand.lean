@@ -16,9 +16,9 @@ public meta import Lean.Meta.Tactic.TryThis
 
 public meta section
 
-namespace Loogle.Find
-
 open Lean Lean.Elab Lean.Elab.Command Lean.Elab.Tactic Lean.Meta
+
+namespace Loogle.Find
 
 /-- Process-local index used by the in-Lean `#find` command. The first call
 to `#find` in a Lean session triggers a full scan of the imported
