@@ -54,11 +54,34 @@ import signal
 import time
 
 
+KINDS = ["theorem", "instance", "class", "type", "definition"]
+LIBRARIES = ["core", "lean", "batteries", "mathlib", "other"]
+
+
+def check_ids(request, field, known):
+    """Rejects unknown ids like the real binary does, so a server sending a wrong id fails
+    the tests instead of being silently ignored."""
+    for i in request.get(field, []):
+        if i not in known:
+            return f"Invalid request: unknown id \"{i}\" in field \"{field}\""
+    return None
+
+
 def handle(request):
     query = request["query"]
     offset = request.get("offset", 0)
-    exclude_theorems = request.get("exclude_theorems", False) \
-        or "theorem" in request.get("exclude_kinds", [])
+    error = check_ids(request, "exclude_kinds", KINDS) \
+        or check_ids(request, "exclude_libraries", LIBRARIES)
+    if error:
+        return {"error": error}
+    # As in the real binary: `exclude_theorems` adds or removes "theorem" from the kinds.
+    kinds = set(request.get("exclude_kinds", []))
+    if "exclude_theorems" in request:
+        if request["exclude_theorems"]:
+            kinds.add("theorem")
+        else:
+            kinds.discard("theorem")
+    exclude_theorems = "theorem" in kinds
     settings = {k: v for k, v in request.items() if k not in ("query", "offset")}
     if query == "crash":
         sys.exit(1)

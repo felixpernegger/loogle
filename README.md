@@ -39,9 +39,15 @@ project does **not** need to depend on loogle. The setup is:
 
    The first call builds the search index (slow); by default loogle caches
    it on disk next to the module's `.olean` so subsequent calls are fast,
-   and quietly rebuilds it whenever the underlying `.olean`s change. If the
-   default location is not writable, pass `--index-file PATH` to choose
-   another, or `--index-mode none` to skip the cache entirely.
+   and quietly rebuilds it whenever the underlying `.olean`s change, or when
+   a new version of loogle indexes differently. If the default location is
+   not writable, pass `--index-file PATH` to choose another, or
+   `--index-mode none` to skip the cache entirely.
+
+   A deployment that starts loogle with `--index-mode read` must rebuild
+   the index after updating loogle (`--index-mode write`), since an index
+   written by an older version counts as stale. Doing that once before
+   starting the workers also saves each of them from rebuilding it.
 
 CLI Usage
 ---------
@@ -99,7 +105,9 @@ Every declaration has exactly one kind, the first of these that applies:
 Deprecated declarations are left out unless `--include-deprecated` is given.
 Private declarations are left out unless `--include-private` is given; only
 those written by people are found, not auto-generated ones, and they are
-listed under the name they were declared with.
+listed under the name they were declared with. If they are the only
+declarations that match, the result says how many would be found by including
+them.
 
 In Lean, `#find` honours the corresponding options `find.excludeTheorems`,
 `find.excludeKinds`, `find.excludeLibraries` (comma-separated lists as strings),

@@ -247,7 +247,9 @@ class Settings:
         self.include_private = flag("include_private")
         self.per_page = None
         try:
-            per_page = min(int(params.get("per_page", [""])[0]), MAX_PAGE_SIZE)
+            # The cap never undercuts the backend's own page size (a forwarded --max-results).
+            per_page = min(int(params.get("per_page", [""])[0]),
+                           max(MAX_PAGE_SIZE, default_page_size))
             if per_page >= 1 and per_page != default_page_size:
                 self.per_page = per_page
         except ValueError:
@@ -278,6 +280,10 @@ class Settings:
         fields = {}
         if self.exclude_kinds:
             fields["exclude_kinds"] = self.exclude_kinds
+        if self.exclude_theorems:
+            # Redundant for this binary, but an older one only knows this field (and ignores
+            # the others), so a mixed deployment keeps excluding theorems.
+            fields["exclude_theorems"] = True
         if self.exclude_libraries:
             fields["exclude_libraries"] = self.exclude_libraries
         if self.include_deprecated:

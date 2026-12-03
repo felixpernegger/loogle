@@ -246,7 +246,8 @@ run_scenario "lake-env --exclude-theorems keeps useful suggestion" "$SUGG_EXCL_E
     | python3 -c 'import json, sys; print(json.load(sys.stdin).get(\"suggestions\"))'"
 
 # Search settings. Deprecated and private declarations are left out unless asked for
-# (`MyMod` has a private `myUniquePrivate`); other libraries can be left out.
+# (`MyMod` has a private `myUniquePrivate` and a deprecated `myOldValue`); other libraries
+# can be left out.
 PRIV_EXPECTED='Found 3 declarations mentioning myUniqueValue.
 
 myUniqueValue (from MyMod)
@@ -259,6 +260,21 @@ PRIV_JSON_EXPECTED="[('myUniquePrivate', True)]"
 run_scenario "lake-env --include-private (json)" "$PRIV_JSON_EXPECTED" \
   bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --json --include-private '\"myUniquePrivate\"' \
     | python3 -c 'import json, sys; print([(h[\"name\"], h.get(\"private\")) for h in json.load(sys.stdin)[\"hits\"]])'"
+# When nothing is left, the header says what including them would find.
+PRIV_HINT_EXPECTED='Found 0 declarations whose name contains "myUniquePrivate".
+Including private declarations would find one.'
+run_scenario "lake-env private declaration hint" "$PRIV_HINT_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod '\"myUniquePrivate\"'"
+DEPR_HINT_EXPECTED='Found one declaration whose name contains "myOldValue".
+Of these, 0 are not deprecated.
+Including deprecated declarations would find one.'
+run_scenario "lake-env deprecated declaration hint" "$DEPR_HINT_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod '\"myOldValue\"'"
+DEPR_EXPECTED='Found one declaration whose name contains "myOldValue".
+
+myOldValue (from MyMod) [deprecated]'
+run_scenario "lake-env --include-deprecated" "$DEPR_EXPECTED" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode none --module MyMod --include-deprecated '\"myOldValue\"'"
 LIBS_EXPECTED='Found 2 declarations mentioning myUniqueValue.
 Of these, 0 are not from other libraries.'
 run_scenario "lake-env --exclude-libraries" "$LIBS_EXPECTED" \
@@ -382,6 +398,16 @@ run_scenario_split "read-index finds private declarations" \
   "$PRIV_EXPECTED" "" \
   bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode read --module MyMod --include-private 'myUniqueValue'"
 
+# An index of another format (same depHash, other `indexFormatVersion`) is stale too.
+# The version is overwritten in a copy of the file, keeping its length.
+OLD_FORMAT_IDX="$(dirname "$TMP_IDX")/old-format.idx"
+perl -pe 's/\(index format (\d+)\)/"(index format " . ("x" x length($1)) . ")"/e' \
+  "$DEFAULT_IDX" > "$OLD_FORMAT_IDX"
+run_scenario_fail "read-index on an index of another format" \
+  "is stale" \
+  bash -c "cd $TESTS_DIR/lake-env && lake env '$LOOGLE_BIN' --index-mode read --index-file '$OLD_FORMAT_IDX' --module MyMod 'myUniqueValue'"
+rm -f "$OLD_FORMAT_IDX"
+
 # --index-file override puts the file at a custom path.
 rm -f "$TMP_IDX"
 run_scenario_split "use-index with --index-file override" \
@@ -430,7 +456,7 @@ chmod u+w "$TESTS_DIR/lake-env/.lake/build/lib/lean"
 # A module without a Lake trace file (here: `Init`, which ships with the
 # toolchain). The default `use` mode should warn and fall back to an
 # in-memory build; `read` mode should fail with a clear error.
-# The deprecated `Nat.ctor_eq_zero` is only shown with --include-deprecated.
+# (`Nat.ctor_eq_zero` is deprecated, hence the "not deprecated" line.)
 INIT_EXPECTED='Found 5 declarations mentioning Nat.zero.
 Of these, 4 are not deprecated.
 
@@ -441,16 +467,6 @@ Nat.rec_eq_recCompiled (from Init.Data.Nat.Basic)'
 run_scenario_split "no-trace module under default (use) mode" \
   "$INIT_EXPECTED" "no Lake trace file for Init" \
   "$LOOGLE_BIN" --module Init 'Nat.zero'
-INIT_DEPR_EXPECTED='Found 5 declarations mentioning Nat.zero.
-
-Nat.zero (from Init.Prelude)
-Nat.ctor_eq_zero (from Init.Data.Nat.Basic) [deprecated]
-Nat.zero_eq (from Init.Data.Nat.Basic)
-Nat.recCompiled (from Init.Data.Nat.Basic)
-Nat.rec_eq_recCompiled (from Init.Data.Nat.Basic)'
-run_scenario_split "--include-deprecated" \
-  "$INIT_DEPR_EXPECTED" "no Lake trace file for Init" \
-  "$LOOGLE_BIN" --module Init --include-deprecated 'Nat.zero'
 INIT_CORE_EXPECTED='Found 5 declarations mentioning Nat.zero.
 Of these, 0 are not from Init/Std.'
 run_scenario_split "--exclude-libraries core" \

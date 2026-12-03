@@ -614,6 +614,15 @@ info: Found 2 declarations whose name contains "DepQW".
 set_option find.includeDeprecated true in
 #find "DepQW"
 
+-- Looking up a deprecated declaration by its name says why nothing is shown.
+/--
+info: Found one declaration mentioning oldNameDepQW.
+Of these, 0 are not deprecated.
+Including deprecated declarations would find one.
+-/
+#guard_msgs in
+#find oldNameDepQW
+
 -- Search settings: private declarations are left out unless asked for (silently, as before
 -- they were indexed), and are found by the name they were declared with.
 
@@ -645,3 +654,18 @@ info: Found one declaration whose name contains "myPrivDefPrQW".
 #guard_msgs in
 set_option find.includePrivate true in
 #find "myPrivDefPrQW"
+
+/--
+info: Found 0 declarations whose name contains "myPrivDefPrQW".
+Including private declarations would find one.
+-/
+#guard_msgs in
+#find "myPrivDefPrQW"
+
+/--
+info: Found 0 declarations whose name contains "PrivDefPrQW".
+Of these, 0 have a name containing "PrivDefPrQW" and "myPriv".
+Including private declarations would find one.
+-/
+#guard_msgs in
+#find "PrivDefPrQW", "myPriv"

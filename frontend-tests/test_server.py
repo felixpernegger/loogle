@@ -49,9 +49,10 @@ def _free_port():
 class Server:
     """Lifecycle wrapper around a `python3 server.py` subprocess."""
 
-    def __init__(self, workers, env_overrides=None, startup_timeout=5.0):
+    def __init__(self, workers, env_overrides=None, startup_timeout=5.0, extra_args=()):
         self.workers = workers
         self.env_overrides = env_overrides or {}
+        self.extra_args = list(extra_args)  # forwarded to the backend after `--`
         self.startup_timeout = startup_timeout
         self.port = _free_port()
         self.proc = None
@@ -75,7 +76,8 @@ class Server:
              "--workers", str(self.workers),
              "--restart-delay", "0.05",
              "--startup-timeout", str(self.startup_timeout),
-             "--loogle-bin", str(MOCK_PATH)],
+             "--loogle-bin", str(MOCK_PATH),
+             *(["--", *self.extra_args] if self.extra_args else [])],
             cwd=str(ROOT),
             env=env,
             stdout=self._log_fh,
@@ -290,6 +292,8 @@ class SingleWorkerTests(unittest.TestCase):
                 "&exclude_libraries=mathlib,lean&include_deprecated=on"
                 "&include_private=on&per_page=50"),
             {"exclude_kinds": ["theorem", "instance", "type"],
+             # Also sent for an older binary, which only knows this field.
+             "exclude_theorems": True,
              "exclude_libraries": ["lean", "mathlib"],
              "include_deprecated": True, "include_private": True,
              "max_results": 50})
@@ -298,6 +302,8 @@ class SingleWorkerTests(unittest.TestCase):
         self.assertEqual(self.mock_settings("/json?q=hello&per_page=100000"),
                          {"max_results": 500})
         self.assertEqual(self.mock_settings("/json?q=hello&per_page=x"), {})
+        self.assertEqual(self.mock_settings("/json?q=hello&exclude_theorems=on"),
+                         {"exclude_kinds": ["theorem"], "exclude_theorems": True})
 
     def test_nothing_selected_is_not_searched(self):
         status, _, body = http_get(
@@ -508,6 +514,32 @@ class PageSizeTests(unittest.TestCase):
         self.assertNotIn('id="showmore"', body)
         status, _, body = http_get(self.server, "/?q=many%20120&offset=50")
         self.assertIn("Show 20 more", body)
+
+
+class LargePageSizeTests(unittest.TestCase):
+    """A backend started with a --max-results above the page-size cap."""
+    server: Server
+
+    @classmethod
+    def setUpClass(cls):
+        cls.server = Server(workers=1, extra_args=["--max-results", "1000"])
+        cls.server.start()
+        cls.server.wait_listening()
+        cls.server.wait_workers_ready(1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.stop()
+
+    def test_cap_does_not_undercut_backend_page_size(self):
+        mock_settings = SingleWorkerTests.mock_settings
+        # Choosing the backend's own page size sends nothing, so it is not cut to 500.
+        self.assertEqual(mock_settings(self, "/json?q=hello&per_page=1000"), {})
+        self.assertEqual(mock_settings(self, "/json?q=hello&per_page=5000"), {})
+        self.assertEqual(mock_settings(self, "/json?q=hello&per_page=500"),
+                         {"max_results": 500})
+        status, _, body = http_get(self.server, "/?q=hello")
+        self.assertIn('<option value="1000" selected>', body)
 
 
 class TwoWorkerTests(unittest.TestCase):

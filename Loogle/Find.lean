@@ -555,7 +555,8 @@ already-parsed terms; the turnstile cases are detected by their syntax kind.
 The `settings` restrict the result to some kinds of declarations and libraries, and say whether
 deprecated and private declarations are included. Private declarations that are not asked for
 are left out silently, as if they were not in the index; the other settings each add a line
-to the header.
+to the header. If nothing is left, the header says how many deprecated or private declarations
+would have matched.
 The returned hits are those at positions `offset` to `offset + maxShown - 1` of the sorted
 result (used for paging); `Result.count` is the total number of hits. -/
 def find (index : Index) (filters : Array Term) (maxShown := 200)
@@ -618,43 +619,47 @@ def find (index : Index) (filters : Array Term) (maxShown := 200)
     let needles : NameSet :=
           {} |> idents.foldl NameSet.insert
              |> terms.foldl (fun s (_,t) => t.foldConsts s (flip NameSet.insert))
-    let (indexHits, remainingNamePats)  ← do
+    -- `allIndexHits` also has the private hits that the settings leave out.
+    let (indexHits, allIndexHits, remainingNamePats)  ← do
       if needles.isEmpty then do
         if namePats.isEmpty then
           return .error ⟨anchor, m!"Cannot search: No constants or name fragments in search pattern.",
             #[]⟩
         -- No constants in patterns, use trie
         let (t₁, t₂) ← index.trieCache.get
-        let hitArrays := namePats.map fun s => (s, (t₁.find s ++ t₂.find s).filter keepName)
+        let hitArrays := namePats.map fun s =>
+          let all := t₁.find s ++ t₂.find s
+          (s, all.filter keepName, all)
         -- If we have more than one name fragment pattern, use the one that returns the smallest
         -- array of names
-        let hitArrays := hitArrays.qsort fun (_, a₁) (_, a₂) => a₁.size > a₂.size
-        let (needle, hits) := hitArrays.back!
+        let hitArrays := hitArrays.qsort fun (_, a₁, _) (_, a₂, _) => a₁.size > a₂.size
+        let (needle, hits, allHits) := hitArrays.back!
         if hits.size == 1 then
           message := message ++ m!"Found one declaration whose name contains \"{needle}\".\n"
         else
           message := message ++ m!"Found {hits.size} declarations whose name contains \"{needle}\".\n"
         let remainingNamePats := hitArrays.pop.map (·.1)
-        pure (hits, remainingNamePats)
+        pure (hits, allHits, remainingNamePats)
       else do
         -- Query the declaration cache
         let (m₁, m₂) ← index.nameRelCache.get
-        let hits := Loogle.TreeSet.intersects <| needles.toArray.map <| fun needle =>
+        let allHits := Loogle.TreeSet.intersects <| needles.toArray.map <| fun needle =>
           (Loogle.TreeSet.union (m₁.find needle) (m₂.find needle)).insert needle
-        let hits := hits.filter keepName
+        let hits := allHits.filter keepName
 
         let needlesList := .andList (needles.toList.map .ofConstName)
         if hits.size == 1 then
           message := message ++ m!"Found one declaration mentioning {needlesList}.\n"
         else
           message := message ++ m!"Found {hits.size} declarations mentioning {needlesList}.\n"
-        pure (hits, namePats)
+        pure (hits, allHits, namePats)
 
     -- Filter by name patterns
     let lowerPats := remainingNamePats.map String.toLower
-    let hits2 := indexHits.toArray.filter fun n =>
+    let nameMatches (n : Name) : Bool :=
       let lowerName := (privateToUserName n).toString.toLower
       lowerPats.all fun pat => (lowerName.find? pat).isSome
+    let hits2 := indexHits.toArray.filter nameMatches
     unless (remainingNamePats.isEmpty) do
       let nameList := .andList <| namePats.toList.map fun s => m!"\"{s}\""
       if hits2.size == 1 then
@@ -702,6 +707,23 @@ def find (index : Index) (filters : Array Term) (maxShown := 200)
         message := message ++ m!"Of these, one matches your pattern(s).\n"
       else
         message := message ++ m!"Of these, {hits4.size} match your pattern(s).\n"
+
+    -- If nothing is left, say whether deprecated or private declarations would have matched:
+    -- otherwise looking up a deprecated declaration by its name finds nothing, without a hint.
+    if hits4.isEmpty && !(settings.includeDeprecated && settings.includePrivate) then
+      let hiddenDeprecated (n : Name) := !settings.includeDeprecated && Linter.isDeprecated env n
+      let hidden := allIndexHits.toArray.filter fun n =>
+        (!keepName n || hiddenDeprecated n) && nameMatches n && keepLibrary n
+      let hidden ← (hidden.filterMap env.find?).filterM fun ci => do
+        if settings.excludedKinds.contains (← declKind ci) then return false
+        pats.allM (· ci)
+      unless hidden.isEmpty do
+        let mut kinds := #[]
+        if hidden.any (hiddenDeprecated ·.name) then kinds := kinds.push "deprecated"
+        if hidden.any (!keepName ·.name) then kinds := kinds.push "private"
+        let would := if hidden.size == 1 then "one" else s!"{hidden.size}"
+        message := message ++
+          m!"Including {" and ".intercalate kinds.toList} declarations would find {would}.\n"
 
     -- Sort by modindex and then by theorem size.
     let hits5 ← sortByModule' (·.name) (exprSize ·.type) hits4

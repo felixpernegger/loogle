@@ -7,3 +7,5 @@ def aUniqueNSValue : Nat := 7
 end MyNS
 
 private theorem myUniquePrivate : myUniqueValue = myUniqueValue := rfl
+
+@[deprecated myUniqueValue (since := "2025-01-01")] def myOldValue : Nat := 1
