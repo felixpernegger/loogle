@@ -503,8 +503,8 @@ def zulQuery(sugg):
 def settings_panel(settings):
     """The "Advanced settings" below the "Exclude theorems" box. It is open when any of
     its settings differs from the default. The kind and library boxes have no name;
-    the submit handler turns the unticked ones into the hidden fields. Each group of
-    boxes has "Select all" / "Clear all" buttons (handled by the page's script)."""
+    the submit handler turns the unticked ones into the hidden fields. The kind and
+    library boxes have "Select all" / "Clear all" buttons (handled by the page's script)."""
     def box(attr, id, label, title, checked):
         return (f'<label title="{html.escape(title)}"><input type="checkbox" '
                 f'{attr}="{id}"{" checked" if checked else ""}>{html.escape(label)}</label>')
@@ -529,7 +529,7 @@ def settings_panel(settings):
         <input type="hidden" name="exclude_kinds" value="{html.escape(other_kinds)}">
         <fieldset>{legend("Libraries")}{libraries}</fieldset>
         <input type="hidden" name="exclude_libraries" value="{html.escape(",".join(settings.exclude_libraries))}">
-        <fieldset>{legend("Also include")}
+        <fieldset><legend>Also include</legend>
         <label title="Declarations marked @[deprecated]. They are shown struck through."><input type="checkbox" name="include_deprecated" value="on"{" checked" if settings.include_deprecated else ""}>Deprecated declarations</label>
         <label title="Private declarations written by people (not auto-generated ones). They are listed under the name they were declared with."><input type="checkbox" name="include_private" value="on"{" checked" if settings.include_private else ""}>Private declarations</label>
         </fieldset>
