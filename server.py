@@ -49,6 +49,12 @@ def parse_args():
                              "env <loogle-bin> ...` so it sees the project's "
                              "LEAN_PATH, and the project's name + git "
                              "revision are shown in the page footer.")
+    parser.add_argument("--public-url", default=None,
+                        help="Public base URL of this instance (e.g. "
+                             "https://loogle.lean-lang.org), used in the "
+                             "OpenSearch description at /opensearch.xml. "
+                             "Default: derived from the request's Host and "
+                             "X-Forwarded-Proto headers.")
     return parser.parse_known_args()
 
 
@@ -65,6 +71,7 @@ loogleBin = args.loogle_bin
 restartDelay = args.restart_delay
 startupTimeout = args.startup_timeout
 projectDir = args.project_dir
+publicUrl = args.public_url.rstrip("/") if args.public_url else None
 # Strip a leading "--" separator if the user used one to delimit forwarded args.
 if loogle_extra_args and loogle_extra_args[0] == "--":
     loogle_extra_args = loogle_extra_args[1:]
@@ -355,6 +362,24 @@ def zulHit(hit):
 def zulQuery(sugg):
     return f"[`{sugg}`]({querylink(sugg)})"
 
+# Lets browsers offer Loogle as a search engine (nomeata/loogle#14).
+OPENSEARCH_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"
+                       xmlns:moz="http://www.mozilla.org/2006/browser/search/">
+  <ShortName>Loogle</ShortName>
+  <Description>Search Lean and Mathlib declarations</Description>
+  <InputEncoding>UTF-8</InputEncoding>
+  <Image width="512" height="512" type="image/png">{base}/loogle.png</Image>
+  <Url type="text/html" method="get" template="{base}/?q={{searchTerms}}"/>
+  <Url type="application/json" method="get" template="{base}/json?q={{searchTerms}}"/>
+  <Url type="application/opensearchdescription+xml" rel="self" template="{base}/opensearch.xml"/>
+  <moz:SearchForm>{base}/</moz:SearchForm>
+</OpenSearchDescription>
+"""
+
+# Host header values we are willing to echo back into the descriptor.
+HOST_RE = re.compile(r"^[A-Za-z0-9.\-]+(:[0-9]+)?$|^\[[0-9A-Fa-f:.]+\](:[0-9]+)?$")
+
 HandlerBase = prometheus_client.MetricsHandler if prometheus_client is not None \
     else BaseHTTPRequestHandler
 
@@ -418,6 +443,31 @@ class MyHandler(HandlerBase):
         self.end_headers()
         try:
             self.wfile.write(data)
+        except BrokenPipeError:
+            pass
+
+    def base_url(self):
+        """The URL this instance is reached at, without trailing slash."""
+        if publicUrl:
+            return publicUrl
+        host = self.headers.get("host", "") or ""
+        if not HOST_RE.match(host):
+            host = f"{hostName}:{serverPort}"
+        proto = self.headers.get("x-forwarded-proto", "") or ""
+        proto = proto.split(",")[0].strip().lower()
+        if proto not in ("http", "https"):
+            proto = "http"
+        return f"{proto}://{host}"
+
+    def returnOpenSearch(self):
+        body = OPENSEARCH_TEMPLATE.format(base=html.escape(self.base_url()))
+        self.send_response(200)
+        self.send_header("Content-type",
+                         "application/opensearchdescription+xml; charset=utf-8")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        try:
+            self.wfile.write(body.encode("utf-8"))
         except BrokenPipeError:
             pass
 
@@ -514,6 +564,9 @@ class MyHandler(HandlerBase):
                return
             if url.path == "/loogle-banner.png":
                self.returnPNG(banner)
+               return
+            if url.path == "/opensearch.xml":
+               self.returnOpenSearch()
                return
             if user_agent == "Python-urllib/3.12":
                 m_errors_denylist.inc()
@@ -671,6 +724,8 @@ class MyHandler(HandlerBase):
                     span.copy { cursor: pointer; }
                 </style>
                 <link rel="icon" type="image/png" href="loogle.png" />
+                <link rel="search" type="application/opensearchdescription+xml"
+                      title="Loogle" href="opensearch.xml" />
                 <meta name="twitter:card" content="summary_large_image">
                 <meta name="twitter:title" content="Loogle - Search Lean and Mathlib">
                 <meta name="twitter:description" content="Loogle is a search tool for finding definitions, theorems, and lemmas in Lean 4 and Mathlib.">

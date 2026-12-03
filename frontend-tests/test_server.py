@@ -274,6 +274,43 @@ class SingleWorkerTests(unittest.TestCase):
         self.assertIn('name="exclude_theorems" value="on" checked>', body)
         self.assertIn("(exclude_theorems=True)", body)
 
+    def test_opensearch_descriptor(self):
+        import xml.etree.ElementTree as ET
+        ns = {"os": "http://a9.com/-/spec/opensearch/1.1/"}
+
+        def templates(headers):
+            req = urllib.request.Request(
+                self.server.base_url + "/opensearch.xml", headers=headers)
+            status, hdrs, body = _do_request(req)
+            self.assertEqual(status, 200)
+            self.assertTrue(hdrs["Content-type"].startswith(
+                "application/opensearchdescription+xml"))
+            root = ET.fromstring(body)
+            self.assertEqual(root.find("os:ShortName", ns).text, "Loogle")
+            return {u.get("type"): u.get("template")
+                    for u in root.findall("os:Url", ns)}
+
+        # The search URL follows the Host the browser used.
+        t = templates({})
+        self.assertEqual(t["text/html"],
+                         self.server.base_url + "/?q={searchTerms}")
+        # Behind a TLS-terminating proxy.
+        t = templates({"Host": "loogle.example.org",
+                       "X-Forwarded-Proto": "https"})
+        self.assertEqual(t["text/html"],
+                         "https://loogle.example.org/?q={searchTerms}")
+        self.assertEqual(t["application/json"],
+                         "https://loogle.example.org/json?q={searchTerms}")
+        # A Host header that is not a plain host name is not echoed back.
+        t = templates({"Host": 'evil"/><x'})
+        self.assertNotIn("evil", t["text/html"])
+
+    def test_html_links_opensearch(self):
+        status, _, body = http_get(self.server, "/")
+        self.assertEqual(status, 200)
+        self.assertIn('rel="search" type="application/opensearchdescription+xml"', body)
+        self.assertIn('href="opensearch.xml"', body)
+
     def test_offset_is_forwarded(self):
         status, _, body = http_get(self.server, "/json?q=many%20450&offset=400")
         self.assertEqual(status, 200)
