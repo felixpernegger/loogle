@@ -298,6 +298,35 @@ info: Try these:
 #find TestDefinition
 
 
+-- Suggesting names that differ in capitalisation
+
+def RecasedDefinition := true
+def Namespaced.recasedDefinition := true
+def NotRecasedDefinition := true
+def Recased.Definition := true
+
+/--
+error: unknown identifier 'recaseddefinition'
+---
+info: Try these:
+  [apply] "recaseddefinition"
+  [apply] RecasedDefinition
+  [apply] Namespaced.recasedDefinition
+-/
+#guard_msgs in
+#find recaseddefinition
+
+/--
+error: unknown identifier 'Recased.definition'
+---
+info: Try these:
+  [apply] "Recased.definition"
+  [apply] Recased.Definition
+-/
+#guard_msgs in
+#find Recased.definition
+
+
 -- Handling duplicats
 
 def NamespacedA.AnotherTestDefinition := true

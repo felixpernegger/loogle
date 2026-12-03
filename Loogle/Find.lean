@@ -330,15 +330,21 @@ partial def replaceIdentAt' (needle : SourceInfo) (new_name : Name) : Syntax →
 def replaceIdentAt {kind} (si : SourceInfo) (n : Name) : TSyntax kind → TSyntax kind
   | .mk s => .mk (replaceIdentAt' si n s)
 
-/-- When a name cannot be resolved, see if we can find it in the trie under some namespace. -/
+/-- When a name cannot be resolved, see if we can find it in the trie with different
+capitalisation (`galoisconnection` ↦ `GaloisConnection`) or under some namespace. The trie is
+keyed by lowercase suffixes, so both lookups ignore capitalisation. Names that differ only in
+capitalisation come first. -/
 def resolveUnqualifiedName (index : Index) (n : Name) : MetaM (Array Name) := do
-  let s := "." ++ n.toString
+  let s := n.toString.toLower
   let (t₁, t₂) ← index.trieCache.get
-  let names := t₁.findSuffix s ++ t₂.findSuffix s
+  -- `findSuffix s` also returns names that merely end in `s`, such as `XGaloisConnection`.
+  let recased := (t₁.findSuffix s ++ t₂.findSuffix s).filter (·.toString.toLower == s)
+  let qualified := t₁.findSuffix ("." ++ s) ++ t₂.findSuffix ("." ++ s)
   -- A private name cannot be written in a query, so it is no use as a suggestion.
   let env ← getEnv
-  let names := names.filter fun n => env.contains n && !isPrivateName n
-  sortByModule id (fun _ => 0) names
+  let valid (n : Name) := env.contains n && !isPrivateName n
+  return (← sortByModule id (fun _ => 0) (recased.filter valid)) ++
+    (← sortByModule id (fun _ => 0) (qualified.filter valid))
 
 /-- If any filter contains an unknown identifier at source position `needle`,
 produce one alternative filter list per possible qualified name resolution. -/
