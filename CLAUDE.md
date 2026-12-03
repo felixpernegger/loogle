@@ -47,7 +47,7 @@ The CDN JS/CSS versions and SRI hashes embedded in `server.py` are updated with 
 ## This checkout
 
 `origin` is upstream `nomeata/loogle`, which this account cannot push to.
-- `master` mirrors `origin/master`, and `git fetch` is restricted to that branch only.
-- `local` holds this user's commits on top of `master`: the exclude-theorems feature, "Show more" paging in the web UI, and a toolchain bump to match the mathlib it serves. To pick up upstream changes, update `master`, then rebase `local` onto it.
+- `master` is the only branch. It carries this user's commits on top of `origin/master`: the exclude-theorems feature, "Show more" paging in the web UI, and a toolchain bump to match the mathlib it serves. `git fetch` is restricted to upstream `master`.
+- `branch.master.rebase` is set, so `git pull` fetches upstream and rebases the local commits onto it. Expect conflicts in `lean-toolchain` whenever upstream bumps its toolchain; keep the version that matches the mathlib being served.
 
 The untracked `launch-loogle-mathlib.sh` starts `server.py` on port 8088 against `~/Documents/mathlib4`. Its `lean-toolchain` must match this checkout's.
