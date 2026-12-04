@@ -1,11 +1,27 @@
-loogle
-======
+Loogle+
+=======
 
-Loogle is a search tool for [Lean]/[Mathlib], and can be used on the web, via a
-zulip bot, via APIs, from VSCode or nvim extensions as a Lean command or a command line tool.
+Loogle+ is a modified fork of [Loogle](https://github.com/nomeata/loogle), a
+search tool for [Lean]/[Mathlib] created by Joachim Breitner. Loogle can be used
+on the web, via a zulip bot, via APIs, from VSCode or nvim extensions as a Lean
+command or a command line tool. The original runs at
+<https://loogle.lean-lang.org/>.
 
-Try it at <https://loogle.lean-lang.org/>!
+Loogle+ is not affiliated with or endorsed by the Loogle project. It keeps
+Loogle's code, file names and command-line interface, and adds:
 
+* search settings in the web UI: exclude theorems, restrict results to kinds of
+  declarations (definitions, structures, instances, …) and to libraries, and
+  optionally include deprecated and private declarations;
+* "Show more" paging of results in the web UI;
+* an OpenSearch descriptor, so browsers can add it as a search engine;
+* searching for keywords such as `repeat` as names;
+* "Maybe you meant" suggestions for names that differ only in capitalisation;
+* a fix for error messages that failed with "invalid MessageData.lazy".
+
+The full list of changes is the git history on top of
+[`nomeata/loogle`](https://github.com/nomeata/loogle). See
+[License](#license) for how the original work is credited.
 
     $ loogle '(List.replicate (_ + _) _ = _)'
     Found 5 declarations mentioning List.replicate, HAdd.hAdd and Eq.
@@ -181,6 +197,17 @@ from search results. The filtering logic follows doc-gen4's `isBlackListed`
 Contact
 -------
 
-This tool was created by Joachim Breitner <<mail@joachim-breitner.de>>. Feel free
-to use this repository to report issues or (even better) submit PRs that
-resolves such issues.
+Loogle was created by Joachim Breitner <<mail@joachim-breitner.de>>. Report
+problems with Loogle+'s own changes in this fork; report problems with Loogle
+itself at <https://github.com/nomeata/loogle>.
+
+License
+-------
+
+Loogle+ is distributed under the Apache License 2.0, like Loogle; see
+[`LICENSE`](LICENSE). It is a derivative work of Loogle, and the copyright
+notices in the source files are those of the original authors and are kept
+unchanged. Files changed in this fork are recorded as changed in its git
+history: every commit on top of `nomeata/loogle` is a modification made for
+Loogle+. The name "Loogle" belongs to the original project and is used here
+only to say where Loogle+ comes from.
