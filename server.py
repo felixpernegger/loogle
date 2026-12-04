@@ -545,7 +545,7 @@ def settings_panel(settings):
 OPENSEARCH_TEMPLATE = """<?xml version="1.0" encoding="UTF-8"?>
 <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/"
                        xmlns:moz="http://www.mozilla.org/2006/browser/search/">
-  <ShortName>Loogle</ShortName>
+  <ShortName>Loogle+</ShortName>
   <Description>Search Lean and Mathlib declarations</Description>
   <InputEncoding>UTF-8</InputEncoding>
   <Image width="512" height="512" type="image/png">{base}/loogle.png</Image>
@@ -689,7 +689,7 @@ class MyHandler(HandlerBase):
             except queue.Empty:
                 m_load_shed.inc()
                 self.returnJSON({ "content":
-                    "🛑 Loogle is currently under load, please try again in a moment." })
+                    "🛑 Loogle+ is currently under load, please try again in a moment." })
                 return
             try:
                 result = worker.query(query)
@@ -841,7 +841,7 @@ class MyHandler(HandlerBase):
             if want_json:
                 if overloaded:
                     self.return503("application/json", bytes(json.dumps(
-                        {"error": "Loogle is currently under load, please try again later."}),
+                        {"error": "Loogle+ is currently under load, please try again later."}),
                         "utf8"))
                     return
                 self.returnJSON(result)
@@ -933,18 +933,18 @@ class MyHandler(HandlerBase):
                 </style>
                 <link rel="icon" type="image/png" href="loogle.png" />
                 <link rel="search" type="application/opensearchdescription+xml"
-                      title="Loogle" href="opensearch.xml" />
+                      title="Loogle+" href="opensearch.xml" />
                 <meta name="twitter:card" content="summary_large_image">
-                <meta name="twitter:title" content="Loogle - Search Lean and Mathlib">
-                <meta name="twitter:description" content="Loogle is a search tool for finding definitions, theorems, and lemmas in Lean 4 and Mathlib.">
+                <meta name="twitter:title" content="Loogle+ - Search Lean and Mathlib">
+                <meta name="twitter:description" content="Loogle+ is a search tool for finding definitions, theorems, and lemmas in Lean 4 and Mathlib.">
                 <meta name="twitter:image" content="https://loogle.lean-lang.org/loogle-banner.png">
                 
-                <meta property="og:title" content="Loogle - Search Lean and Mathlib">
-                <meta property="og:description" content="Loogle is a search tool for finding definitions, theorems, and lemmas in Lean 4 and Mathlib.">
+                <meta property="og:title" content="Loogle+ - Search Lean and Mathlib">
+                <meta property="og:description" content="Loogle+ is a search tool for finding definitions, theorems, and lemmas in Lean 4 and Mathlib.">
                 <meta property="og:image" content="https://loogle.lean-lang.org/loogle-banner.png">
                 <meta property="og:url" content="https://loogle.lean-lang.org/">
 
-                <title>Loogle!</title>
+                <title>Loogle+!</title>
             """, "utf-8"))
             self.wfile.write(bytes(os.environ.get('LOOGLE_HEAD',""),"utf-8"))
             self.wfile.write(bytes(f"""
@@ -953,7 +953,7 @@ class MyHandler(HandlerBase):
                 <main class="container">
 
                 <section>
-                <h1><a href="." style="color:#333;">Loogle!</a></h1>
+                <h1><a href="." style="color:#333;">Loogle<span style="color:#d00;">+</span>!</a></h1>
             """, "utf-8"))
             self.wfile.write(bytes(f"""
                 <form method="GET" id="queryform">
@@ -972,7 +972,7 @@ class MyHandler(HandlerBase):
             """, "utf-8"))
             if overloaded:
                 self.wfile.write(b"""
-                    <h2>Loogle is currently under load</h2>
+                    <h2>Loogle+ is currently under load</h2>
                     <p>All worker processes are busy. Please try again in a few seconds.</p>
                 """)
             if "error" in result:
@@ -1043,7 +1043,7 @@ class MyHandler(HandlerBase):
             self.wfile.write(blurb)
 
             footer = (
-                f'<p><small>This is Loogle revision '
+                f'<p><small>This is Loogle+ revision '
                 f'<a href="https://github.com/nomeata/loogle/commit/{rev1}">'
                 f'<code>{rev1[:7]}</code></a>'
             )

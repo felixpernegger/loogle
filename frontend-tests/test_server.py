@@ -361,7 +361,7 @@ class SingleWorkerTests(unittest.TestCase):
             self.assertTrue(hdrs["Content-type"].startswith(
                 "application/opensearchdescription+xml"))
             root = ET.fromstring(body)
-            self.assertEqual(root.find("os:ShortName", ns).text, "Loogle")
+            self.assertEqual(root.find("os:ShortName", ns).text, "Loogle+")
             return {u.get("type"): u.get("template")
                     for u in root.findall("os:Url", ns)}
 
@@ -455,7 +455,7 @@ class SingleWorkerTests(unittest.TestCase):
             status, headers, body = http_get(self.server, "/?q=hello")
             self.assertEqual(status, 503)
             self.assertEqual(headers.get("Retry-After"), "5")
-            self.assertIn("Loogle is currently under load", body)
+            self.assertIn("Loogle+ is currently under load", body)
         self.assertEqual(hold.status, 200)
 
     def test_zulipbot_load_shed_stays_200(self):
